@@ -1,7 +1,7 @@
 // node --experimental-strip-types --test test/
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { POLICY, decide, parseGrants, DEVNET_GENESIS_HASH } from "../api/faucet.ts";
+import { POLICY, decide, parseGrants, DEVNET_GENESIS_HASH, ATA_PROGRAM, TOKEN_PROGRAM } from "../api/faucet.ts";
 
 const R = "9xQeWvG816bUx9EPjHmaT23yvVM2ZWbrrpZb9PusVFin";
 const O = "4Nd1mBQtrMJVYVfKf2PJy9NZUZdTAsp7D4xWLs4gDB4T";
@@ -55,3 +55,8 @@ test("recipient token cap", () => {
 });
 
 test("funded wallets get no SOL", () => assert.deepEqual(decide({ ...base, grants: [], recipientLamports: 1e9 }), { ok: true, allowSol: false }));
+
+test("SPL program ids are the canonical ones (wrong ATA id = ProgramAccountNotFound)", () => {
+  assert.equal(ATA_PROGRAM.toBase58(), "ATokenGPvbdGVxr1b2hvZbsiqW5xWH25efTNsLJA8knL");
+  assert.equal(TOKEN_PROGRAM.toBase58(), "TokenkegQfeZyiNwAJbNbGKPFXCWuBvf9Ss623VQ5DA");
+});
