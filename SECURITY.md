@@ -1,7 +1,34 @@
-# Security
+# Security Policy
 
-SettlePeg is a hackathon / testnet prototype. Do not use it with mainnet funds.
+SettlePeg is an **unaudited hackathon prototype deployed only to Solana devnet**. Do not use it with real funds.
 
-- The on-chain program is deployed only on **Solana devnet**: `DtaDP888LfYUUoGKkR3SCXrDsBecsrU5dfgfEEaJkwnP`.
-- Deployer and program keypairs live in `.keys/` locally and are never committed.
-- Please open a GitHub issue on this repository to report a vulnerability.
+## Reporting a vulnerability
+
+Please report vulnerabilities **privately** through GitHub Private Security Advisories:
+
+**https://github.com/Mzee04/settlepeg/security/advisories/new**
+
+Do **not** open a public GitHub issue, pull request or discussion for a suspected vulnerability. Include the affected
+instruction / file, a description of the impact, and reproduction steps (a LiteSVM test case is ideal). We aim to
+acknowledge reports within 72 hours.
+
+## Scope
+
+| In scope | Notes |
+|---|---|
+| `programs/settlepeg` (devnet program `DtaDP888LfYUUoGKkR3SCXrDsBecsrU5dfgfEEaJkwnP`) | Accounting, margin, fixing, conversion, liquidation, Pyth parsing |
+| `app/` dashboard and `app/api/faucet.ts` | Wallet flows, account decoding/validation, faucet abuse |
+| `scripts/` | Proof tooling |
+
+## Known limitations (by design for the prototype)
+
+- **Devnet only, not audited.** The upgrade authority is a throwaway devnet key held by the maintainer.
+- **Oracle trust.** `Authority` markets trust a declared oracle signer (used for deterministic demos and tests).
+  `Pyth` markets accept only fully-verified `PriceUpdateV2` accounts owned by the Pyth receiver for the configured
+  feed, with staleness, confidence, in-window and strictly-newer checks; Pyth itself remains a trust assumption.
+- **Collateral** is any 6-decimal SPL token chosen at market creation; the demo uses mock / faucet USDC mints.
+- **Liquidity for exits** after conversion comes from an insurance-backed house counterparty capped at
+  `max_house_exposure_lots`; there is no continuous post-print order book yet.
+- **Uncovered losses** become `bad_debt`, which pauses withdrawals until `fund_insurance` recapitalizes the market.
+- Book and fill log have fixed capacities (16 orders per side, 32 fills, 32 observations); minimum order 0.01 SOL.
+- Deployer, program and faucet keypairs live in `.keys/` locally and are never committed.

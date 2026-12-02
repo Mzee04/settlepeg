@@ -17,14 +17,40 @@ fn to_i64(v: i128) -> Result<i64> {
 }
 
 /// Collateral atoms reserved per lot while the print is unknown.
-/// ceil((ref + |max_basis| * tick) * im_bps / (BPS * LOTS_PER_BASE))
-pub fn margin_per_lot(ref_price_e6: u64, max_basis_ticks: i64, tick_size_e6: u64, im_bps: u16) -> Result<u64> {
-    let worst = (ref_price_e6 as u128)
+/// ceil((worst_settlement + |max_basis| * tick) * im_bps / (BPS * LOTS_PER_BASE))
+pub fn margin_per_lot(worst_settlement_e6: u64, max_basis_ticks: i64, tick_size_e6: u64, im_bps: u16) -> Result<u64> {
+    let worst = (worst_settlement_e6 as u128)
         .checked_add((max_basis_ticks.unsigned_abs() as u128).checked_mul(tick_size_e6 as u128).ok_or_else(ovf)?)
         .ok_or_else(ovf)?;
     let num = worst.checked_mul(im_bps as u128).ok_or_else(ovf)?;
     let den = (BPS as u128) * (LOTS_PER_BASE as u128);
     to_u64(num.div_ceil(den))
+}
+
+/// Settlement envelope around the reference price: [floor(ref*(1-m)), ceil(ref*(1+m))].
+pub fn settlement_envelope(ref_e6: u64, max_move_bps: u16) -> Result<(u64, u64)> {
+    require!((max_move_bps as u64) < BPS, SettlePegError::InvalidConfig);
+    let r = ref_e6 as u128;
+    let lo = r * (BPS as u128 - max_move_bps as u128) / BPS as u128;
+    let hi = (r * (BPS as u128 + max_move_bps as u128)).div_ceil(BPS as u128);
+    Ok((to_u64(lo)?, to_u64(hi)?))
+}
+
+/// Open-interest change when a holder's size moves from `old` to `new`: (d_long, d_short).
+pub fn oi_change(old: i64, new: i64) -> (i128, i128) {
+    let l = |x: i64| (x.max(0)) as i128;
+    let s = |x: i64| (x.min(0) as i128).abs();
+    (l(new) - l(old), s(new) - s(old))
+}
+
+/// Solvency identity with conservative rounding:
+/// (vault + bad_debt) * LOTS >= (total_cash + insurance) * LOTS - sum(size * entry)
+/// (since sum(size) == 0, total unrealized PnL at any mark is -sum(size*entry)/LOTS).
+pub fn is_solvent(vault: u64, bad_debt: u64, total_cash: i64, insurance: u64, sum_size_entry: i128) -> bool {
+    let k = LOTS_PER_BASE as i128;
+    let lhs = (vault as i128 + bad_debt as i128) * k;
+    let rhs = (total_cash as i128 + insurance as i128) * k - sum_size_entry;
+    lhs >= rhs
 }
 
 /// Entry price of a TAS fill once the print exists: official_print + basis * tick.
@@ -64,8 +90,8 @@ pub fn compute_official_print(prices: &[u64], max_deviation_bps: u16, min_inlier
         let p = p as u128;
         let diff = p.abs_diff(median);
         if diff * (BPS as u128) <= median * (max_deviation_bps as u128) {
-            sum += p;
-            count += 1;
+            sum = sum.checked_add(p).ok_or_else(ovf)?;
+            count = count.checked_add(1).ok_or_else(ovf)?;
         }
     }
     require!(count >= min_inliers.max(1) as u128, SettlePegError::NotEnoughObservations);
@@ -95,7 +121,8 @@ pub fn unrealized_pnl(size_lots: i64, entry_e6: u64, mark_e6: u64) -> Result<i64
         return Ok(0);
     }
     let diff = mark_e6 as i128 - entry_e6 as i128;
-    to_i64((size_lots as i128) * diff / (LOTS_PER_BASE as i128))
+    // Floor toward -inf: rounding never favours the trader.
+    to_i64(((size_lots as i128) * diff).div_euclid(LOTS_PER_BASE as i128))
 }
 
 pub fn equity(cash: i64, size_lots: i64, entry_e6: u64, mark_e6: u64) -> Result<i64> {
@@ -111,14 +138,16 @@ pub fn apply_fill(size: i64, entry_e6: u64, delta: i64, price_e6: u64) -> Result
     if size == 0 || (size > 0) == (delta > 0) {
         let a = size.unsigned_abs() as u128;
         let b = delta.unsigned_abs() as u128;
-        let new_entry = (a * entry_e6 as u128 + b * price_e6 as u128 + (a + b) / 2) / (a + b);
+        let num = a * entry_e6 as u128 + b * price_e6 as u128;
+        // Adverse rounding: longs round entry up, shorts round entry down.
+        let new_entry = if delta > 0 { num.div_ceil(a + b) } else { num / (a + b) };
         let new_size = size.checked_add(delta).ok_or_else(ovf)?;
         return Ok((new_size, to_u64(new_entry)?, 0));
     }
     // Opposite direction: close (part of) the position.
     let close = size.unsigned_abs().min(delta.unsigned_abs()) as i128;
     let dir: i128 = if size > 0 { 1 } else { -1 };
-    let realized = to_i64(close * dir * (price_e6 as i128 - entry_e6 as i128) / LOTS_PER_BASE as i128)?;
+    let realized = to_i64((close * dir * (price_e6 as i128 - entry_e6 as i128)).div_euclid(LOTS_PER_BASE as i128))?;
     let new_size = size.checked_add(delta).ok_or_else(ovf)?;
     let new_entry = if new_size == 0 {
         0
@@ -136,8 +165,44 @@ mod tests {
 
     #[test]
     fn margin_per_lot_is_conservative() {
-        // ref 150 USD, max basis 500 ticks * 0.01 = 5 USD, IM 10% -> 15.5 USD per SOL -> 0.0155 per lot
+        // worst settlement 150 USD, max basis 500 ticks * 0.01 = 5 USD, IM 10% -> 0.0155 per lot
         assert_eq!(margin_per_lot(150_000_000, 500, 10_000, 1_000).unwrap(), 15_500);
+    }
+
+    #[test]
+    fn envelope_and_reserve_cover_extreme_print() {
+        let (lo, hi) = settlement_envelope(150_000_000, 2_000).unwrap();
+        assert_eq!((lo, hi), (120_000_000, 180_000_000));
+        // Reserve is priced at the top of the envelope, so a print at the cap still has IM.
+        let per_lot = margin_per_lot(hi, 500, 10_000, 1_000).unwrap();
+        let need_at_cap = position_requirement(1_000, hi + 5_000_000, 1_000).unwrap();
+        assert!(per_lot * 1_000 >= need_at_cap);
+        assert!(settlement_envelope(1, 10_000).is_err());
+    }
+
+    #[test]
+    fn rounding_never_favours_trader() {
+        // 1 lot long, price diff 0.000999 -> exact 0.000000999 rounds down to 0
+        assert_eq!(unrealized_pnl(1, 100_000_000, 100_000_999).unwrap(), 0);
+        // 1 lot long losing 0.000001 -> floors to -1 atom, not 0
+        assert_eq!(unrealized_pnl(1, 100_000_001, 100_000_000).unwrap(), -1);
+        assert_eq!(unrealized_pnl(-1, 100_000_000, 100_000_001).unwrap(), -1);
+        // averaging: long entry rounds up, short entry rounds down
+        assert_eq!(apply_fill(1, 100, 2, 101).unwrap().1, 101); // (100+202)/3=100.67 -> 101
+        assert_eq!(apply_fill(-1, 100, -2, 101).unwrap().1, 100);
+        // realized on close floors
+        assert_eq!(apply_fill(1, 100_000_000, -1, 99_999_999).unwrap().2, -1);
+    }
+
+    #[test]
+    fn oi_and_solvency_identity() {
+        assert_eq!(oi_change(0, 500), (500, 0));
+        assert_eq!(oi_change(500, -200), (-500, 200));
+        assert_eq!(oi_change(-200, 0), (0, -200));
+        // two traders: long 1000 @150, short 1000 @150 -> sum(size*entry)=0
+        assert!(is_solvent(200, 0, 200, 0, 0));
+        assert!(!is_solvent(199, 0, 200, 0, 0));
+        assert!(is_solvent(199, 1, 200, 0, 0));
     }
 
     #[test]

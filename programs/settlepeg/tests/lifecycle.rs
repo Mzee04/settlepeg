@@ -1,12 +1,12 @@
-//! End-to-end SettlePeg lifecycle on LiteSVM against the compiled SBF program.
+//! End-to-end SettlePeg lifecycle + adversarial suite on LiteSVM against the compiled SBF program.
 use {
     anchor_lang::{
         prelude::{Clock, Pubkey},
-        solana_program::{instruction::Instruction, system_program},
+        solana_program::{instruction::{AccountMeta, Instruction}, system_program},
         AccountDeserialize, InstructionData, ToAccountMetas,
     },
     litesvm::LiteSVM,
-    settlepeg::{state::*, ID as PROGRAM_ID},
+    settlepeg::{math, pyth::PYTH_RECEIVER_ID, state::*, ID as PROGRAM_ID},
     solana_account::Account,
     solana_keypair::Keypair,
     solana_message::{Message, VersionedMessage},
@@ -19,10 +19,15 @@ const TICK: u64 = 10_000; // $0.01 per basis tick
 const T0: i64 = 1_800_000_000;
 const FIX_START: i64 = T0 + 3_600;
 const FIX_END: i64 = T0 + 3_900;
+const SOL_FEED: [u8; 32] = [
+    0xef, 0x0d, 0x8b, 0x6f, 0xda, 0x2c, 0xeb, 0xa4, 0x1d, 0xa1, 0x5d, 0x40, 0x95, 0xd1, 0xda, 0x39, 0x2a, 0x0d, 0x2f,
+    0x8e, 0xd0, 0xc6, 0xc7, 0xbc, 0x0f, 0x4c, 0xfa, 0xc8, 0xc2, 0x80, 0xb5, 0x6d,
+];
 
 struct Env {
     svm: LiteSVM,
     payer: Keypair,
+    payer_ata: Pubkey,
     mint: Pubkey,
     market: Pubkey,
     book: Pubkey,
@@ -30,16 +35,27 @@ struct Env {
     oracle: Keypair,
 }
 
+struct Trader {
+    kp: Keypair,
+    ata: Pubkey,
+}
+
+impl Trader {
+    fn pk(&self) -> Pubkey {
+        self.kp.pubkey()
+    }
+}
+
 fn token_program() -> Pubkey {
     anchor_spl::token::ID
 }
 
-fn put_mint(svm: &mut LiteSVM, mint: Pubkey, authority: Pubkey) {
+fn put_mint(svm: &mut LiteSVM, mint: Pubkey, authority: Pubkey, decimals: u8) {
     let mut d = vec![0u8; 82];
     d[0..4].copy_from_slice(&1u32.to_le_bytes());
     d[4..36].copy_from_slice(authority.as_ref());
     d[36..44].copy_from_slice(&(1_000_000_000 * USDC).to_le_bytes());
-    d[44] = 6;
+    d[44] = decimals;
     d[45] = 1;
     let lamports = svm.minimum_balance_for_rent_exemption(82);
     svm.set_account(mint, Account { lamports, data: d, owner: token_program(), executable: false, rent_epoch: 0 })
@@ -57,22 +73,51 @@ fn put_token_account(svm: &mut LiteSVM, addr: Pubkey, mint: Pubkey, owner: Pubke
         .unwrap();
 }
 
+/// Write a Pyth PriceUpdateV2 account (Full verification unless `partial`).
+fn put_pyth(svm: &mut LiteSVM, addr: Pubkey, owner: Pubkey, feed: [u8; 32], price: i64, conf: u64, publish_time: i64, partial: bool) {
+    let mut d = settlepeg::pyth::PRICE_UPDATE_V2_DISC.to_vec();
+    d.extend_from_slice(&[9u8; 32]);
+    if partial {
+        d.extend_from_slice(&[0, 3]);
+    } else {
+        d.push(1);
+    }
+    d.extend_from_slice(&feed);
+    d.extend_from_slice(&price.to_le_bytes());
+    d.extend_from_slice(&conf.to_le_bytes());
+    d.extend_from_slice(&(-8i32).to_le_bytes());
+    d.extend_from_slice(&publish_time.to_le_bytes());
+    d.extend_from_slice(&(publish_time - 1).to_le_bytes());
+    d.extend_from_slice(&price.to_le_bytes());
+    d.extend_from_slice(&conf.to_le_bytes());
+    d.extend_from_slice(&1u64.to_le_bytes());
+    d.resize(134, 0);
+    let lamports = svm.minimum_balance_for_rent_exemption(134);
+    svm.set_account(addr, Account { lamports, data: d, owner, executable: false, rent_epoch: 0 }).unwrap();
+}
+
 fn token_amount(svm: &LiteSVM, addr: &Pubkey) -> u64 {
     let a = svm.get_account(addr).unwrap();
     u64::from_le_bytes(a.data[64..72].try_into().unwrap())
 }
 
+fn now_ts(svm: &LiteSVM) -> i64 {
+    svm.get_sysvar::<Clock>().unix_timestamp
+}
+
+/// Advance to a new slot at `ts` (every observation needs a fresh slot).
 fn set_time(svm: &mut LiteSVM, ts: i64) {
+    let c = svm.get_sysvar::<Clock>();
+    svm.warp_to_slot(c.slot + 1);
     let mut c = svm.get_sysvar::<Clock>();
     c.unix_timestamp = ts;
     svm.set_sysvar::<Clock>(&c);
 }
 
-fn next_slot(svm: &mut LiteSVM) {
-    let c = svm.get_sysvar::<Clock>();
-    let ts = c.unix_timestamp;
-    svm.warp_to_slot(c.slot + 1);
-    set_time(svm, ts);
+fn same_slot_time(svm: &mut LiteSVM, ts: i64) {
+    let mut c = svm.get_sysvar::<Clock>();
+    c.unix_timestamp = ts;
+    svm.set_sysvar::<Clock>(&c);
 }
 
 fn send(svm: &mut LiteSVM, ix: Instruction, payer: &Keypair, extra: &[&Keypair]) -> Result<Vec<String>, String> {
@@ -103,6 +148,111 @@ fn margin_pda(market: &Pubkey, owner: &Pubkey) -> Pubkey {
     Pubkey::find_program_address(&[MARGIN_SEED, market.as_ref(), owner.as_ref()], &PROGRAM_ID).0
 }
 
+fn ix<D: InstructionData>(data: D, metas: Vec<AccountMeta>) -> Instruction {
+    Instruction::new_with_bytes(PROGRAM_ID, &data.data(), metas)
+}
+
+#[derive(Clone)]
+struct Cfg {
+    market_id: u64,
+    oracle_mode: OracleMode,
+    ref_price: u64,
+    move_bps: u16,
+    max_basis: i64,
+    min_obs: u8,
+    interval: u32,
+    max_house: u64,
+    max_mark_age: u32,
+    fix_start: i64,
+    decimals: u8,
+}
+
+fn cfg(market_id: u64) -> Cfg {
+    Cfg {
+        market_id,
+        oracle_mode: OracleMode::Authority,
+        ref_price: 150 * USDC,
+        move_bps: 2_000,
+        max_basis: 500,
+        min_obs: 5,
+        interval: 10,
+        max_house: 2_000,
+        max_mark_age: 600,
+        fix_start: FIX_START,
+        decimals: 6,
+    }
+}
+
+fn params(c: &Cfg, oracle: Pubkey) -> MarketParams {
+    MarketParams {
+        market_id: c.market_id,
+        base_symbol: *b"SOL\0\0\0\0\0",
+        quote_symbol: *b"USD\0\0\0\0\0",
+        tick_size_e6: TICK,
+        max_basis_ticks: c.max_basis,
+        margin_ref_price_e6: c.ref_price,
+        max_print_move_bps: c.move_bps,
+        initial_margin_bps: 1_000,
+        maintenance_margin_bps: 500,
+        liquidation_fee_bps: 100,
+        insurance_fee_share_bps: 5_000,
+        fixing_start_ts: c.fix_start,
+        fixing_end_ts: c.fix_start + 300,
+        min_observations: c.min_obs,
+        min_observation_interval_secs: c.interval,
+        max_deviation_bps: 200,
+        oracle_mode: c.oracle_mode,
+        oracle_authority: oracle,
+        pyth_feed_id: SOL_FEED,
+        max_oracle_age_secs: 60,
+        max_conf_bps: 100,
+        max_mark_age_secs: c.max_mark_age,
+        max_house_exposure_lots: c.max_house,
+    }
+}
+
+fn try_setup(c: Cfg) -> (Env, Result<Vec<String>, String>) {
+    let mut svm = LiteSVM::new();
+    let bytes = include_bytes!(concat!(env!("CARGO_TARGET_TMPDIR"), "/../deploy/settlepeg.so"));
+    svm.add_program(PROGRAM_ID, bytes).unwrap();
+    set_time(&mut svm, T0);
+    let payer = Keypair::new();
+    svm.airdrop(&payer.pubkey(), 100_000_000_000).unwrap();
+    let oracle = Keypair::new();
+    svm.airdrop(&oracle.pubkey(), 1_000_000_000).unwrap();
+    let mint = Pubkey::new_unique();
+    put_mint(&mut svm, mint, payer.pubkey(), c.decimals);
+    let payer_ata = Pubkey::new_unique();
+    put_token_account(&mut svm, payer_ata, mint, payer.pubkey(), 100_000 * USDC);
+
+    let market = Pubkey::find_program_address(&[MARKET_SEED, &c.market_id.to_le_bytes()], &PROGRAM_ID).0;
+    let book = Pubkey::find_program_address(&[BOOK_SEED, market.as_ref()], &PROGRAM_ID).0;
+    let vault = Pubkey::find_program_address(&[VAULT_SEED, market.as_ref()], &PROGRAM_ID).0;
+    let init = ix(
+        settlepeg::instruction::InitializeMarket { params: params(&c, oracle.pubkey()) },
+        settlepeg::accounts::InitializeMarket {
+            authority: payer.pubkey(),
+            market,
+            book,
+            collateral_mint: mint,
+            vault,
+            token_program: token_program(),
+            system_program: system_program::ID,
+        }
+        .to_account_metas(None),
+    );
+    let mut env = Env { svm, payer, payer_ata, mint, market, book, vault, oracle };
+    let payer = env.payer.insecure_clone();
+    let r = send(&mut env.svm, init, &payer, &[]);
+    (env, r)
+}
+
+fn setup(c: Cfg) -> Env {
+    let (env, r) = try_setup(c);
+    r.expect("initialize_market");
+    env
+}
+
 fn market_state(env: &Env) -> Market {
     let a = env.svm.get_account(&env.market).unwrap();
     Market::try_deserialize(&mut a.data.as_slice()).unwrap()
@@ -118,62 +268,33 @@ fn margin_state(env: &Env, owner: &Pubkey) -> MarginAccount {
     MarginAccount::try_deserialize(&mut a.data.as_slice()).unwrap()
 }
 
-fn setup() -> Env {
-    let mut svm = LiteSVM::new();
-    let bytes = include_bytes!(concat!(env!("CARGO_TARGET_TMPDIR"), "/../deploy/settlepeg.so"));
-    svm.add_program(PROGRAM_ID, bytes).unwrap();
-    set_time(&mut svm, T0);
-    let payer = Keypair::new();
-    svm.airdrop(&payer.pubkey(), 100_000_000_000).unwrap();
-    let oracle = Keypair::new();
-    svm.airdrop(&oracle.pubkey(), 1_000_000_000).unwrap();
-    let mint = Pubkey::new_unique();
-    put_mint(&mut svm, mint, payer.pubkey());
-
-    let market_id = 1u64;
-    let market = Pubkey::find_program_address(&[MARKET_SEED, &market_id.to_le_bytes()], &PROGRAM_ID).0;
-    let book = Pubkey::find_program_address(&[BOOK_SEED, market.as_ref()], &PROGRAM_ID).0;
-    let vault = Pubkey::find_program_address(&[VAULT_SEED, market.as_ref()], &PROGRAM_ID).0;
-
-    let params = MarketParams {
-        market_id,
-        base_symbol: *b"SOL\0\0\0\0\0",
-        quote_symbol: *b"USD\0\0\0\0\0",
-        tick_size_e6: TICK,
-        max_basis_ticks: 500,
-        margin_ref_price_e6: 150 * USDC,
-        initial_margin_bps: 1_000,
-        maintenance_margin_bps: 500,
-        liquidation_fee_bps: 100,
-        fixing_start_ts: FIX_START,
-        fixing_end_ts: FIX_END,
-        min_observations: 5,
-        max_deviation_bps: 200,
-        oracle_authority: oracle.pubkey(),
-    };
-    let ix = Instruction::new_with_bytes(
-        PROGRAM_ID,
-        &settlepeg::instruction::InitializeMarket { params }.data(),
-        settlepeg::accounts::InitializeMarket {
-            authority: payer.pubkey(),
-            market,
-            book,
-            collateral_mint: mint,
-            vault,
-            token_program: token_program(),
-            system_program: system_program::ID,
-        }
-        .to_account_metas(None),
+/// Off-chain re-check of the onchain accounting identities.
+fn check_invariants(env: &Env, owners: &[&Pubkey]) {
+    let m = market_state(env);
+    let vault = token_amount(&env.svm, &env.vault);
+    assert_eq!(m.long_open_interest_lots, m.short_open_interest_lots, "OI long == short");
+    let mut cash: i64 = 0;
+    let mut se: i128 = m.house_position_lots as i128 * m.house_entry_price_e6 as i128;
+    let mut net: i64 = m.house_position_lots;
+    for o in owners {
+        let a = margin_state(env, o);
+        cash += a.collateral_balance;
+        se += a.open_position_size as i128 * a.entry_price_e6 as i128;
+        net += a.open_position_size;
+    }
+    assert_eq!(net, 0, "net position (incl. house) is zero");
+    assert_eq!(cash, m.total_cash, "total_cash tracks sum of balances");
+    assert_eq!(se, m.sum_size_entry, "sum(size*entry) tracked");
+    assert!(math::is_solvent(vault, m.bad_debt, m.total_cash, m.insurance_fund, m.sum_size_entry), "solvent");
+    assert_eq!(
+        vault as i128,
+        m.total_deposited as i128 - m.total_withdrawn as i128 + insurance_inflows(env) as i128,
+        "vault = deposits - withdrawals + insurance funding"
     );
-    let mut env = Env { svm, payer, mint, market, book, vault, oracle };
-    let payer = env.payer.insecure_clone();
-    send(&mut env.svm, ix, &payer, &[]).expect("initialize_market");
-    env
 }
 
-struct Trader {
-    kp: Keypair,
-    ata: Pubkey,
+fn insurance_inflows(env: &Env) -> u64 {
+    100_000 * USDC - token_amount(&env.svm, &env.payer_ata)
 }
 
 fn new_trader(env: &mut Env, deposit: u64) -> Trader {
@@ -181,9 +302,8 @@ fn new_trader(env: &mut Env, deposit: u64) -> Trader {
     env.svm.airdrop(&kp.pubkey(), 1_000_000_000).unwrap();
     let ata = Pubkey::new_unique();
     put_token_account(&mut env.svm, ata, env.mint, kp.pubkey(), 10_000 * USDC);
-    let ix = Instruction::new_with_bytes(
-        PROGRAM_ID,
-        &settlepeg::instruction::OpenMarginAccount {}.data(),
+    let i = ix(
+        settlepeg::instruction::OpenMarginAccount {},
         settlepeg::accounts::OpenMarginAccount {
             owner: kp.pubkey(),
             market: env.market,
@@ -192,89 +312,171 @@ fn new_trader(env: &mut Env, deposit: u64) -> Trader {
         }
         .to_account_metas(None),
     );
-    send(&mut env.svm, ix, &kp, &[]).expect("open margin");
+    send(&mut env.svm, i, &kp, &[]).expect("open margin");
     let t = Trader { kp, ata };
     if deposit > 0 {
-        { let ix = collateral_ix(env, &t, deposit, true); send(&mut env.svm, ix, &t.kp, &[]) }.expect("deposit");
+        collateral(env, &t, deposit, true).expect("deposit");
     }
     t
 }
 
-fn collateral_ix(env: &Env, t: &Trader, amount: u64, deposit: bool) -> Instruction {
-    let accounts = settlepeg::accounts::MoveCollateral {
-        owner: t.kp.pubkey(),
+fn collateral(env: &mut Env, t: &Trader, amount: u64, deposit: bool) -> Result<Vec<String>, String> {
+    let metas = settlepeg::accounts::MoveCollateral {
+        owner: t.pk(),
         market: env.market,
-        margin_account: margin_pda(&env.market, &t.kp.pubkey()),
+        margin_account: margin_pda(&env.market, &t.pk()),
         collateral_mint: env.mint,
         vault: env.vault,
         user_token: t.ata,
         token_program: token_program(),
     }
     .to_account_metas(None);
-    let data = if deposit {
-        settlepeg::instruction::DepositCollateral { amount }.data()
+    let i = if deposit {
+        ix(settlepeg::instruction::DepositCollateral { amount }, metas)
     } else {
-        settlepeg::instruction::WithdrawCollateral { amount }.data()
+        ix(settlepeg::instruction::WithdrawCollateral { amount }, metas)
     };
-    Instruction::new_with_bytes(PROGRAM_ID, &data, accounts)
+    send(&mut env.svm, i, &t.kp, &[])
+}
+
+fn fund_insurance(env: &mut Env, amount: u64) -> Result<Vec<String>, String> {
+    let i = ix(
+        settlepeg::instruction::FundInsurance { amount },
+        settlepeg::accounts::FundInsurance {
+            funder: env.payer.pubkey(),
+            market: env.market,
+            collateral_mint: env.mint,
+            vault: env.vault,
+            funder_token: env.payer_ata,
+            token_program: token_program(),
+        }
+        .to_account_metas(None),
+    );
+    let p = env.payer.insecure_clone();
+    send(&mut env.svm, i, &p, &[])
 }
 
 fn place(env: &mut Env, t: &Trader, side: Side, basis_ticks: i64, qty: u64) -> Result<Vec<String>, String> {
-    let ix = Instruction::new_with_bytes(
-        PROGRAM_ID,
-        &settlepeg::instruction::PlaceTasOrder { side, basis_ticks, qty }.data(),
+    let i = ix(
+        settlepeg::instruction::PlaceTasOrder { side, basis_ticks, qty },
         settlepeg::accounts::PlaceTasOrder {
-            owner: t.kp.pubkey(),
+            owner: t.pk(),
             market: env.market,
             book: env.book,
-            margin_account: margin_pda(&env.market, &t.kp.pubkey()),
+            margin_account: margin_pda(&env.market, &t.pk()),
         }
         .to_account_metas(None),
     );
-    send(&mut env.svm, ix, &t.kp, &[])
+    send(&mut env.svm, i, &t.kp, &[])
 }
 
 fn cancel(env: &mut Env, t: &Trader, order_id: u64) -> Result<Vec<String>, String> {
-    let ix = Instruction::new_with_bytes(
-        PROGRAM_ID,
-        &settlepeg::instruction::CancelTasOrder { order_id }.data(),
+    let i = ix(
+        settlepeg::instruction::CancelTasOrder { order_id },
         settlepeg::accounts::CancelTasOrder {
-            owner: t.kp.pubkey(),
+            owner: t.pk(),
             market: env.market,
             book: env.book,
-            margin_account: margin_pda(&env.market, &t.kp.pubkey()),
+            margin_account: margin_pda(&env.market, &t.pk()),
         }
         .to_account_metas(None),
     );
-    send(&mut env.svm, ix, &t.kp, &[])
+    send(&mut env.svm, i, &t.kp, &[])
+}
+
+fn release(env: &mut Env, owner: &Pubkey, order_id: u64) -> Result<Vec<String>, String> {
+    let i = ix(
+        settlepeg::instruction::ReleaseOrder { order_id },
+        settlepeg::accounts::ReleaseOrder {
+            cranker: env.payer.pubkey(),
+            market: env.market,
+            book: env.book,
+            margin_account: margin_pda(&env.market, owner),
+        }
+        .to_account_metas(None),
+    );
+    let p = env.payer.insecure_clone();
+    send(&mut env.svm, i, &p, &[])
 }
 
 fn observe(env: &mut Env, signer: &Keypair, price_e6: u64) -> Result<Vec<String>, String> {
-    let ix = Instruction::new_with_bytes(
-        PROGRAM_ID,
-        &settlepeg::instruction::RecordObservation { price_e6 }.data(),
+    let i = ix(
+        settlepeg::instruction::RecordObservation { price_e6 },
         settlepeg::accounts::RecordObservation { oracle_authority: signer.pubkey(), market: env.market }
             .to_account_metas(None),
     );
-    let payer = env.payer.insecure_clone();
-    send(&mut env.svm, ix, &payer, &[signer])
+    let p = env.payer.insecure_clone();
+    send(&mut env.svm, i, &p, &[signer])
 }
 
-fn crank_ix<T: InstructionData>(env: &Env, data: T, publish: bool) -> Instruction {
-    let metas = if publish {
+fn observe_ok(env: &mut Env, price_e6: u64) {
+    let o = env.oracle.insecure_clone();
+    observe(env, &o, price_e6).expect("observation");
+}
+
+fn observe_pyth(env: &mut Env, price_account: Pubkey) -> Result<Vec<String>, String> {
+    let i = ix(
+        settlepeg::instruction::RecordPythObservation {},
+        settlepeg::accounts::RecordPythObservation {
+            cranker: env.payer.pubkey(),
+            market: env.market,
+            price_update: price_account,
+        }
+        .to_account_metas(None),
+    );
+    let p = env.payer.insecure_clone();
+    send(&mut env.svm, i, &p, &[])
+}
+
+fn start_fixing(env: &mut Env) -> Result<Vec<String>, String> {
+    let i = ix(
+        settlepeg::instruction::StartFixing {},
+        settlepeg::accounts::StartFixing { cranker: env.payer.pubkey(), market: env.market }.to_account_metas(None),
+    );
+    let p = env.payer.insecure_clone();
+    send(&mut env.svm, i, &p, &[])
+}
+
+fn publish(env: &mut Env) -> Result<Vec<String>, String> {
+    let i = ix(
+        settlepeg::instruction::PublishOfficialPrint {},
         settlepeg::accounts::PublishOfficialPrint { cranker: env.payer.pubkey(), market: env.market }
-            .to_account_metas(None)
-    } else {
-        settlepeg::accounts::StartFixing { cranker: env.payer.pubkey(), market: env.market }.to_account_metas(None)
-    };
-    Instruction::new_with_bytes(PROGRAM_ID, &data.data(), metas)
+            .to_account_metas(None),
+    );
+    let p = env.payer.insecure_clone();
+    send(&mut env.svm, i, &p, &[])
+}
+
+fn abort(env: &mut Env) -> Result<Vec<String>, String> {
+    let i = ix(
+        settlepeg::instruction::AbortFixing {},
+        settlepeg::accounts::AbortFixing { cranker: env.payer.pubkey(), market: env.market }.to_account_metas(None),
+    );
+    let p = env.payer.insecure_clone();
+    send(&mut env.svm, i, &p, &[])
 }
 
 fn convert(env: &mut Env, fill_id: u64, long: &Pubkey, short: &Pubkey) -> Result<Vec<String>, String> {
-    let ix = Instruction::new_with_bytes(
-        PROGRAM_ID,
-        &settlepeg::instruction::ConvertFill { fill_id }.data(),
+    let i = ix(
+        settlepeg::instruction::ConvertFill { fill_id },
         settlepeg::accounts::ConvertFill {
+            cranker: env.payer.pubkey(),
+            market: env.market,
+            book: env.book,
+            long_account: margin_pda(&env.market, long),
+            short_account: margin_pda(&env.market, short),
+            vault: env.vault,
+        }
+        .to_account_metas(None),
+    );
+    let p = env.payer.insecure_clone();
+    send(&mut env.svm, i, &p, &[])
+}
+
+fn void(env: &mut Env, fill_id: u64, long: &Pubkey, short: &Pubkey) -> Result<Vec<String>, String> {
+    let i = ix(
+        settlepeg::instruction::VoidFill { fill_id },
+        settlepeg::accounts::VoidFill {
             cranker: env.payer.pubkey(),
             market: env.market,
             book: env.book,
@@ -283,237 +485,480 @@ fn convert(env: &mut Env, fill_id: u64, long: &Pubkey, short: &Pubkey) -> Result
         }
         .to_account_metas(None),
     );
-    let payer = env.payer.insecure_clone();
-    send(&mut env.svm, ix, &payer, &[])
+    let p = env.payer.insecure_clone();
+    send(&mut env.svm, i, &p, &[])
 }
 
-fn liquidate(env: &mut Env, liq: &Trader, target: &Pubkey) -> Result<Vec<String>, String> {
-    let ix = Instruction::new_with_bytes(
-        PROGRAM_ID,
-        &settlepeg::instruction::LiquidatePosition {}.data(),
-        settlepeg::accounts::LiquidatePosition {
-            liquidator: liq.kp.pubkey(),
+fn set_mark(env: &mut Env, mark_e6: u64) -> Result<Vec<String>, String> {
+    let i = ix(
+        settlepeg::instruction::UpdatePostPrintMark { mark_e6 },
+        settlepeg::accounts::UpdateMark { oracle_authority: env.oracle.pubkey(), market: env.market }
+            .to_account_metas(None),
+    );
+    let p = env.payer.insecure_clone();
+    let o = env.oracle.insecure_clone();
+    send(&mut env.svm, i, &p, &[&o])
+}
+
+fn mark_from_pyth(env: &mut Env, price_account: Pubkey) -> Result<Vec<String>, String> {
+    let i = ix(
+        settlepeg::instruction::UpdateMarkFromPyth {},
+        settlepeg::accounts::UpdateMarkFromPyth {
+            cranker: env.payer.pubkey(),
             market: env.market,
-            liquidator_account: margin_pda(&env.market, &liq.kp.pubkey()),
-            target_account: margin_pda(&env.market, target),
+            price_update: price_account,
         }
         .to_account_metas(None),
     );
-    send(&mut env.svm, ix, &liq.kp, &[])
+    let p = env.payer.insecure_clone();
+    send(&mut env.svm, i, &p, &[])
 }
+
+fn close(env: &mut Env, t: &Trader, lots: u64) -> Result<Vec<String>, String> {
+    let i = ix(
+        settlepeg::instruction::ClosePosition { lots },
+        settlepeg::accounts::ClosePosition {
+            owner: t.pk(),
+            market: env.market,
+            margin_account: margin_pda(&env.market, &t.pk()),
+            vault: env.vault,
+        }
+        .to_account_metas(None),
+    );
+    send(&mut env.svm, i, &t.kp, &[])
+}
+
+fn liquidate(env: &mut Env, liq: &Trader, target: &Pubkey) -> Result<Vec<String>, String> {
+    let i = ix(
+        settlepeg::instruction::LiquidatePosition {},
+        settlepeg::accounts::LiquidatePosition {
+            liquidator: liq.pk(),
+            market: env.market,
+            liquidator_account: margin_pda(&env.market, &liq.pk()),
+            target_account: margin_pda(&env.market, target),
+            vault: env.vault,
+        }
+        .to_account_metas(None),
+    );
+    send(&mut env.svm, i, &liq.kp, &[])
+}
+
+/// Run a clean fixing window with `prices` spaced 10s apart, then publish.
+fn fix_and_publish(env: &mut Env, prices: &[u64]) {
+    set_time(&mut env.svm, FIX_START);
+    start_fixing(env).expect("start fixing");
+    for (k, p) in prices.iter().enumerate() {
+        set_time(&mut env.svm, FIX_START + 10 * k as i64);
+        observe_ok(env, *p);
+    }
+    set_time(&mut env.svm, FIX_END);
+    publish(env).expect("publish");
+}
+
+// ---------------------------------------------------------------------------
 
 #[test]
 fn full_tas_lifecycle() {
-    let mut env = setup();
+    let mut env = setup(cfg(1));
     let m = market_state(&env);
     assert_eq!(m.phase, Phase::Quoting);
     assert_eq!(m.official_print_e6, 0, "print must not exist while quoting");
+    assert_eq!((m.min_settlement_price_e6, m.max_settlement_price_e6), (120 * USDC, 180 * USDC));
     let mpl = m.margin_per_lot().unwrap();
-    assert_eq!(mpl, 15_500); // (150 + 5) * 10% / 1000 lots
+    assert_eq!(mpl, 18_500); // (180 envelope cap + 5 max basis) * 10% / 1000 lots
 
     let alice = new_trader(&mut env, 100 * USDC);
     let bob = new_trader(&mut env, 100 * USDC);
     let carol = new_trader(&mut env, 100 * USDC);
     let dave = new_trader(&mut env, 1_000 * USDC);
     let eve = new_trader(&mut env, 8 * USDC);
-    assert_eq!(token_amount(&env.svm, &env.vault), 1_308 * USDC);
+    let chuck = new_trader(&mut env, 6 * USDC);
+    let all = [alice.pk(), bob.pk(), carol.pk(), dave.pk(), eve.pk(), chuck.pk()];
+    let all_refs: Vec<&Pubkey> = all.iter().collect();
+    check_invariants(&env, &all_refs);
 
     // ---- Two-sided basis book BEFORE any print exists ----
-    place(&mut env, &alice, Side::Ask, 10, 1_000).expect("alice ask +10"); // order 1, seq 1
+    place(&mut env, &alice, Side::Ask, 10, 1_000).expect("alice ask +10"); // order 1
     expect_err(place(&mut env, &alice, Side::Bid, 15, 100), "SelfTrade");
-    place(&mut env, &bob, Side::Ask, 10, 1_000).expect("bob ask +10"); // same price as alice, later in time
-    place(&mut env, &bob, Side::Ask, 20, 500).expect("bob ask +20");
-    expect_err(place(&mut env, &bob, Side::Ask, 501, 1), "BasisOutOfRange");
+    place(&mut env, &bob, Side::Ask, 10, 1_000).expect("bob ask +10"); // order 2 (later in time)
+    place(&mut env, &bob, Side::Ask, 20, 500).expect("bob ask +20"); // order 3
+    expect_err(place(&mut env, &bob, Side::Ask, 501, 10), "BasisOutOfRange");
     expect_err(place(&mut env, &eve, Side::Bid, -5, 1_000), "InsufficientMargin");
+    expect_err(place(&mut env, &carol, Side::Bid, 0, MIN_ORDER_LOTS - 1), "OrderTooSmall");
+    expect_err(place(&mut env, &carol, Side::Bid, 0, MAX_ORDER_LOTS + 1), "OrderTooLarge");
+    expect_err(place(&mut env, &carol, Side::Bid, 0, 0), "ZeroQuantity");
 
-    let b = book_state(&env);
-    assert_eq!(b.asks.len(), 3);
-    let alice_order = b.asks.iter().find(|o| o.owner == alice.kp.pubkey()).unwrap().clone();
-    let bob_orders: Vec<_> = b.asks.iter().filter(|o| o.owner == bob.kp.pubkey()).cloned().collect();
-    let bob_p10 = bob_orders.iter().find(|o| o.basis_ticks == 10).unwrap().clone();
-    let bob_p20 = bob_orders.iter().find(|o| o.basis_ticks == 20).unwrap().clone();
-    assert!(alice_order.seq < bob_p10.seq);
-
-    // Carol lifts 1,500 lots up to +20: must take +10 first (price), alice before bob (FIFO).
-    place(&mut env, &carol, Side::Bid, 20, 1_500).expect("carol bid +20");
+    // Carol lifts 1500 at up to +15: price-time priority -> alice(1000) then bob(500), both at +10.
+    place(&mut env, &carol, Side::Bid, 15, 1_500).expect("carol bid");
     let b = book_state(&env);
     assert_eq!(b.fills.len(), 2);
-    assert_eq!(
-        (b.fills[0].short_owner, b.fills[0].qty, b.fills[0].basis_ticks),
-        (alice.kp.pubkey(), 1_000, 10),
-        "FIFO: alice was first at +10"
-    );
-    assert_eq!((b.fills[1].short_owner, b.fills[1].qty, b.fills[1].basis_ticks), (bob.kp.pubkey(), 500, 10));
-    assert!(b.bids.is_empty(), "carol fully filled, nothing rests");
-    let bob_left = b.asks.iter().find(|o| o.order_id == bob_p10.order_id).unwrap();
-    assert_eq!(bob_left.remaining, 500);
-    assert!(b.asks.iter().any(|o| o.order_id == bob_p20.order_id), "+20 untouched (price priority)");
-
-    // Cancel a resting order releases its reserve; strangers can't cancel it.
-    let bob_reserved_before = margin_state(&env, &bob.kp.pubkey()).reserved_margin;
-    expect_err(cancel(&mut env, &alice, bob_p20.order_id), "NotOrderOwner");
-    cancel(&mut env, &bob, bob_p20.order_id).expect("bob cancels +20");
-    let bob_m = margin_state(&env, &bob.kp.pubkey());
-    assert_eq!(bob_reserved_before - bob_m.reserved_margin, 500 * mpl);
-    expect_err(cancel(&mut env, &bob, bob_p20.order_id), "OrderNotFound");
-
-    // Dave rests a bid at -5 (does not cross +10 asks).
-    place(&mut env, &dave, Side::Bid, -5, 200).expect("dave bid -5");
-    // Eve (thin account) lifts bob's remaining 500 @ +10.
-    place(&mut env, &eve, Side::Bid, 10, 500).expect("eve bid +10");
+    assert_eq!((b.fills[0].qty, b.fills[0].short_owner), (1_000, alice.pk()));
+    assert_eq!((b.fills[1].qty, b.fills[1].short_owner), (500, bob.pk()));
+    assert!(b.fills.iter().all(|f| f.basis_ticks == 10 && f.status == FillStatus::Pending));
+    // Chuck takes 300 more from bob's order 2 (200 left resting).
+    place(&mut env, &chuck, Side::Bid, 10, 300).expect("chuck bid");
+    assert_eq!(margin_state(&env, &chuck.pk()).reserved_margin, 300 * mpl);
+    // Bob cancels order 3 while quoting is open.
+    cancel(&mut env, &bob, 3).expect("cancel order 3");
+    expect_err(cancel(&mut env, &alice, 2), "NotOrderOwner");
     let b = book_state(&env);
-    assert_eq!(b.fills.len(), 3);
-    assert_eq!((b.fills[2].long_owner, b.fills[2].short_owner, b.fills[2].qty), (eve.kp.pubkey(), bob.kp.pubkey(), 500));
-    assert_eq!(b.bids.len(), 1);
-    assert!(b.asks.is_empty());
-    let m = market_state(&env);
-    assert_eq!(m.official_print_e6, 0, "still no print: trades happened against the FUTURE print");
+    assert_eq!(b.asks.len(), 1);
+    assert_eq!(b.asks[0].remaining, 200);
+    assert_eq!(margin_state(&env, &bob.pk()).reserved_lots, 1_000); // 500 filled + 300 filled + 200 resting
 
-    // ---- Fixing ----
-    let payer = env.payer.insecure_clone();
-    expect_err(
-        { let ix = crank_ix(&env, settlepeg::instruction::StartFixing {}, false); send(&mut env.svm, ix, &payer, &[]) },
-        "FixingNotStarted",
-    );
-    set_time(&mut env.svm, FIX_START + 1);
-    expect_err(place(&mut env, &alice, Side::Ask, 0, 10), "QuotingClosed");
-    { let ix = crank_ix(&env, settlepeg::instruction::StartFixing {}, false); send(&mut env.svm, ix, &payer, &[]) }.expect("start fixing");
-    assert_eq!(market_state(&env).phase, Phase::Fixing);
-    expect_err(place(&mut env, &alice, Side::Ask, 0, 10), "WrongPhase");
+    // ---- Cutoff: book frozen once the fixing start time arrives ----
+    set_time(&mut env.svm, FIX_START - 1);
+    expect_err(start_fixing(&mut env), "FixingNotStarted");
+    set_time(&mut env.svm, FIX_START);
+    expect_err(place(&mut env, &dave, Side::Ask, 0, 100), "QuotingClosed");
+    expect_err(cancel(&mut env, &bob, 2), "QuotingClosed");
+    start_fixing(&mut env).expect("start fixing");
+    expect_err(cancel(&mut env, &bob, 2), "WrongPhase");
+    expect_err(publish(&mut env), "FixingWindowOpen");
 
-    // Only the declared oracle may observe.
-    let mallory = Keypair::new();
-    env.svm.airdrop(&mallory.pubkey(), 1_000_000_000).unwrap();
-    expect_err(observe(&mut env, &mallory, 150 * USDC), "Unauthorized");
-
-    let oracle = env.oracle.insecure_clone();
-    let window = [
-        150_000_000u64,
-        150_100_000,
-        149_900_000,
-        300_000_000, // one-slot manipulation spike (2x)
-        150_050_000,
-        149_950_000,
-    ];
-    for (i, p) in window.iter().enumerate() {
-        next_slot(&mut env.svm);
-        set_time(&mut env.svm, FIX_START + 10 + 30 * i as i64);
-        observe(&mut env, &oracle, *p).expect("observation");
-        if i == 0 {
-            expect_err(observe(&mut env, &oracle, 150_000_001), "DuplicateObservationSlot");
+    // ---- Fixing window: one-slot spike, spacing and auth checks ----
+    let prices = [150_000_000u64, 150_100_000, 300_000_000, 149_900_000, 150_050_000, 149_950_000];
+    for (k, p) in prices.iter().enumerate() {
+        set_time(&mut env.svm, FIX_START + 10 * k as i64);
+        observe_ok(&mut env, *p);
+        if k == 0 {
+            // same slot again
+            let o = env.oracle.insecure_clone();
+            expect_err(observe(&mut env, &o, 150_000_000), "DuplicateObservationSlot");
+            // new slot but too soon
+            set_time(&mut env.svm, FIX_START + 5);
+            expect_err(observe(&mut env, &o, 150_000_000), "ObservationTooSoon");
+            let fake = Keypair::new();
+            expect_err(observe(&mut env, &fake, 150_000_000), "Unauthorized");
         }
     }
-    let payer = env.payer.insecure_clone();
-    expect_err(
-        { let ix = crank_ix(&env, settlepeg::instruction::PublishOfficialPrint {}, true); send(&mut env.svm, ix, &payer, &[]) },
-        "FixingWindowOpen",
-    );
-    next_slot(&mut env.svm);
     set_time(&mut env.svm, FIX_END);
-    expect_err(observe(&mut env, &oracle, 150 * USDC), "OutsideFixingWindow");
-
-    { let ix = crank_ix(&env, settlepeg::instruction::PublishOfficialPrint {}, true); send(&mut env.svm, ix, &payer, &[]) }
-        .expect("publish official print");
+    let o = env.oracle.insecure_clone();
+    expect_err(observe(&mut env, &o, 150_000_000), "OutsideFixingWindow");
+    publish(&mut env).expect("publish");
     let m = market_state(&env);
     assert_eq!(m.phase, Phase::Printed);
-    assert_eq!(m.official_print_e6, 150_000_000, "spike rejected: print = mean of inliers");
+    assert_eq!(m.official_print_e6, 150_000_000, "spike rejected by median-anchored fixing");
     assert_eq!((m.print_inliers, m.print_rejected), (5, 1));
-    let naive_mean = window.iter().sum::<u64>() / window.len() as u64;
-    assert!(naive_mean > 170_000_000, "a naive TWAP would have been hijacked to {naive_mean}");
-    assert_ne!(m.window_hash, [0u8; 32]);
-    let locked_print = m.official_print_e6;
-    let locked_hash = m.window_hash;
+    expect_err(publish(&mut env), "PrintAlreadyPublished");
+    expect_err(abort(&mut env), "WrongPhase");
 
-    // ---- Restatement must be rejected ----
-    next_slot(&mut env.svm);
-    expect_err(
-        { let ix = crank_ix(&env, settlepeg::instruction::PublishOfficialPrint {}, true); send(&mut env.svm, ix, &payer, &[]) },
-        "PrintAlreadyPublished",
-    );
-    expect_err(observe(&mut env, &oracle, 10 * USDC), "WrongPhase");
-    let m = market_state(&env);
-    assert_eq!((m.official_print_e6, m.window_hash), (locked_print, locked_hash));
-
-    // ---- Convert fills at official_print + basis ----
-    let b = book_state(&env);
-    let (f1, f2, f3) = (b.fills[0].clone(), b.fills[1].clone(), b.fills[2].clone());
-    expect_err(convert(&mut env, f1.fill_id, &dave.kp.pubkey(), &alice.kp.pubkey()), "CounterpartyMismatch");
-    convert(&mut env, f1.fill_id, &f1.long_owner, &f1.short_owner).expect("convert f1");
-    expect_err(convert(&mut env, f1.fill_id, &f1.long_owner, &f1.short_owner), "FillAlreadyConverted");
-    convert(&mut env, f2.fill_id, &f2.long_owner, &f2.short_owner).expect("convert f2");
-    assert_eq!(market_state(&env).phase, Phase::Printed);
-    convert(&mut env, f3.fill_id, &f3.long_owner, &f3.short_owner).expect("convert f3");
-
-    let expected_entry = 150_000_000 + 10 * TICK; // 150.10
-    let b = book_state(&env);
-    assert!(b.fills.iter().all(|f| f.converted && f.entry_price_e6 == expected_entry));
+    // ---- Conversion: strictly sequential, permissionless ----
+    expect_err(convert(&mut env, 2, &carol.pk(), &bob.pk()), "OutOfOrderConversion");
+    expect_err(convert(&mut env, 1, &carol.pk(), &bob.pk()), "CounterpartyMismatch");
+    expect_err(collateral(&mut env, &bob, 1, false), "WrongPhase");
+    convert(&mut env, 1, &carol.pk(), &alice.pk()).expect("convert 1");
+    expect_err(convert(&mut env, 1, &carol.pk(), &alice.pk()), "OutOfOrderConversion");
+    convert(&mut env, 2, &carol.pk(), &bob.pk()).expect("convert 2");
+    convert(&mut env, 3, &chuck.pk(), &bob.pk()).expect("convert 3");
     let m = market_state(&env);
     assert_eq!(m.phase, Phase::Converted);
-    assert_eq!(m.open_interest_lots, 2_000);
+    assert_eq!((m.long_open_interest_lots, m.short_open_interest_lots), (1_800, 1_800));
+    let c = margin_state(&env, &carol.pk());
+    assert_eq!((c.open_position_size, c.entry_price_e6), (1_500, 150_100_000));
+    assert_eq!(margin_state(&env, &alice.pk()).open_position_size, -1_000);
+    assert_eq!(margin_state(&env, &bob.pk()).open_position_size, -800);
+    assert_eq!(c.reserved_margin, 0);
 
-    let ca = margin_state(&env, &carol.kp.pubkey());
-    let al = margin_state(&env, &alice.kp.pubkey());
-    let bo = margin_state(&env, &bob.kp.pubkey());
-    let ev = margin_state(&env, &eve.kp.pubkey());
-    assert_eq!((ca.open_position_size, ca.entry_price_e6, ca.reserved_margin), (1_500, expected_entry, 0));
-    assert_eq!((al.open_position_size, al.entry_price_e6, al.reserved_margin), (-1_000, expected_entry, 0));
-    assert_eq!((bo.open_position_size, bo.entry_price_e6, bo.reserved_margin), (-1_000, expected_entry, 0));
-    assert_eq!((ev.open_position_size, ev.entry_price_e6, ev.reserved_margin), (500, expected_entry, 0));
-    let dv = margin_state(&env, &dave.kp.pubkey());
-    assert_eq!(dv.reserved_margin, 200 * mpl, "dave's unmatched bid still reserved");
-    assert_eq!(
-        ca.open_position_size + al.open_position_size + bo.open_position_size + ev.open_position_size,
-        0,
-        "zero-sum"
-    );
+    // Bob's dead resting order: permissionless release returns its reserve.
+    assert_eq!(margin_state(&env, &bob.pk()).reserved_lots, 200);
+    expect_err(cancel(&mut env, &bob, 2), "WrongPhase");
+    release(&mut env, &bob.pk(), 2).expect("release");
+    let bm = margin_state(&env, &bob.pk());
+    assert_eq!((bm.reserved_lots, bm.reserved_margin), (0, 0));
+    assert!(book_state(&env).asks.is_empty());
+    check_invariants(&env, &all_refs);
 
-    // ---- Post-print mark move + liquidation ----
-    expect_err(
-        {
-            let ix = Instruction::new_with_bytes(
-                PROGRAM_ID,
-                &settlepeg::instruction::UpdatePostPrintMark { mark_e6: 138 * USDC }.data(),
-                settlepeg::accounts::UpdateMark { oracle_authority: mallory.pubkey(), market: env.market }
-                    .to_account_metas(None),
-            );
-            send(&mut env.svm, ix, &mallory, &[])
-        },
-        "Unauthorized",
-    );
-    expect_err(liquidate(&mut env, &dave, &eve.kp.pubkey()), "AccountHealthy");
-    let ix = Instruction::new_with_bytes(
-        PROGRAM_ID,
-        &settlepeg::instruction::UpdatePostPrintMark { mark_e6: 138 * USDC }.data(),
-        settlepeg::accounts::UpdateMark { oracle_authority: oracle.pubkey(), market: env.market }
-            .to_account_metas(None),
-    );
-    send(&mut env.svm, ix, &payer, &[&oracle]).expect("mark -> 138");
+    // ---- Insurance + liquidation with insurance-covered shortfall ----
+    fund_insurance(&mut env, 50 * USDC).expect("fund insurance");
+    set_time(&mut env.svm, FIX_END + 30);
+    set_mark(&mut env, 128 * USDC).expect("mark 128");
+    expect_err(liquidate(&mut env, &dave, &alice.pk()), "AccountHealthy");
+    expect_err(liquidate(&mut env, &dave, &dave.pk()), "ConstraintDuplicateMutableAccount");
+    expect_err(close(&mut env, &chuck, 300), "InsolventUseLiquidation");
+    liquidate(&mut env, &dave, &chuck.pk()).expect("liquidate chuck");
+    let ch = margin_state(&env, &chuck.pk());
+    assert_eq!((ch.open_position_size, ch.collateral_balance), (0, 0));
+    let m = market_state(&env);
+    // chuck: 6 - 300*(150.10-128)/1000 = -0.63 -> covered by insurance
+    assert_eq!(m.insurance_fund, 50 * USDC - 630_000);
+    assert_eq!(m.bad_debt, 0);
+    let d = margin_state(&env, &dave.pk());
+    assert_eq!((d.open_position_size, d.entry_price_e6), (300, 128 * USDC));
+    check_invariants(&env, &all_refs);
 
-    expect_err(liquidate(&mut env, &dave, &carol.kp.pubkey()), "AccountHealthy");
-    // Self-liquidation is blocked by Anchor's duplicate-mutable-account guard (handler check is defense in depth).
-    expect_err(liquidate(&mut env, &dave, &dave.kp.pubkey()), "ConstraintDuplicateMutableAccount");
-    liquidate(&mut env, &dave, &eve.kp.pubkey()).expect("liquidate eve");
+    // ---- Reduce-only close against the insurance-backed house ----
+    expect_err(close(&mut env, &carol, 1_501), "CloseExceedsPosition");
+    close(&mut env, &carol, 500).expect("carol partial close");
+    let c = margin_state(&env, &carol.pk());
+    assert_eq!(c.open_position_size, 1_000);
+    assert_eq!(c.collateral_balance, (100 * USDC - 11_050_000) as i64);
+    close(&mut env, &bob, 800).expect("bob full close");
+    let bm = margin_state(&env, &bob.pk());
+    assert_eq!((bm.open_position_size, bm.collateral_balance), (0, (100 * USDC + 17_680_000) as i64));
+    assert_eq!(market_state(&env).house_position_lots, -300);
+    check_invariants(&env, &all_refs);
 
-    let ev = margin_state(&env, &eve.kp.pubkey());
-    let dv = margin_state(&env, &dave.kp.pubkey());
-    let ca = margin_state(&env, &carol.kp.pubkey());
-    // eve: realized 0.5 * (138 - 150.10) = -6.05; fee 1% of 69 = 0.69 -> 8 - 6.05 - 0.69 = 1.26
-    assert_eq!(ev.open_position_size, 0);
-    assert_eq!(ev.realized_pnl, -6_050_000);
-    assert_eq!(ev.collateral_balance, 1_260_000);
-    assert_eq!((dv.open_position_size, dv.entry_price_e6), (500, 138 * USDC));
-    assert_eq!(dv.collateral_balance, 1_000 * USDC as i64 + 690_000);
-    assert_eq!(ca.open_position_size, 1_500, "healthy account survives");
-    assert_eq!(market_state(&env).bad_debt, 0);
+    // Bob withdraws everything, profit included.
+    collateral(&mut env, &bob, 117_680_000, false).expect("bob withdraw all");
+    assert_eq!(token_amount(&env.svm, &bob.ata), 10_017_680_000);
 
-    // ---- Withdrawals respect margin ----
-    let before = token_amount(&env.svm, &alice.ata);
-    expect_err({ let ix = collateral_ix(&env, &alice, 100 * USDC, false); send(&mut env.svm, ix, &alice.kp, &[]) }, "InsufficientMargin");
-    { let ix = collateral_ix(&env, &alice, 50 * USDC, false); send(&mut env.svm, ix, &alice.kp, &[]) }.expect("alice withdraw 50");
-    assert_eq!(token_amount(&env.svm, &alice.ata), before + 50 * USDC);
+    // ---- Stale mark blocks risk actions ----
+    set_time(&mut env.svm, FIX_END + 30 + 601);
+    expect_err(collateral(&mut env, &carol, 1, false), "StaleMark");
+    expect_err(close(&mut env, &carol, 10), "StaleMark");
+    expect_err(liquidate(&mut env, &dave, &carol.pk()), "StaleMark");
+    set_mark(&mut env, 129 * USDC).expect("fresh mark");
+    collateral(&mut env, &carol, 1 * USDC, false).expect("carol withdraw w/ fresh mark");
+    check_invariants(&env, &all_refs);
+}
 
-    // Dave cancels his unmatched bid after the print: reserve released.
-    let dave_order = book_state(&env).bids[0].order_id;
-    cancel(&mut env, &dave, dave_order).expect("dave cancels");
-    assert_eq!(margin_state(&env, &dave.kp.pubkey()).reserved_margin, 0);
+#[test]
+fn abort_insufficient_observations_voids_and_refunds() {
+    let mut env = setup(cfg(2));
+    let alice = new_trader(&mut env, 50 * USDC);
+    let bob = new_trader(&mut env, 50 * USDC);
+    place(&mut env, &alice, Side::Ask, 0, 1_000).expect("ask");
+    place(&mut env, &bob, Side::Bid, 5, 1_500).expect("bid"); // 1000 fill + 500 resting (order 2)
+    set_time(&mut env.svm, FIX_START);
+    start_fixing(&mut env).unwrap();
+    observe_ok(&mut env, 150 * USDC);
+    set_time(&mut env.svm, FIX_START + 10);
+    observe_ok(&mut env, 150 * USDC);
+    set_time(&mut env.svm, FIX_END - 1);
+    expect_err(abort(&mut env), "FixingWindowOpen");
+    set_time(&mut env.svm, FIX_END);
+    expect_err(publish(&mut env), "NotEnoughObservations");
+    abort(&mut env).expect("abort");
+    let m = market_state(&env);
+    assert_eq!(m.phase, Phase::Aborted);
+    assert_eq!(m.abort_reason, abort_reason::INSUFFICIENT_OBSERVATIONS);
+    expect_err(publish(&mut env), "WrongPhase");
+    expect_err(convert(&mut env, 1, &bob.pk(), &alice.pk()), "WrongPhase");
+    expect_err(place(&mut env, &alice, Side::Ask, 0, 100), "WrongPhase");
+    void(&mut env, 1, &bob.pk(), &alice.pk()).expect("void");
+    expect_err(void(&mut env, 1, &bob.pk(), &alice.pk()), "FillAlreadySettled");
+    cancel(&mut env, &bob, 2).expect("owner cancel allowed after abort");
+    for t in [&alice, &bob] {
+        let a = margin_state(&env, &t.pk());
+        assert_eq!((a.reserved_margin, a.reserved_lots, a.open_position_size), (0, 0, 0));
+        collateral(&mut env, t, 50 * USDC, false).expect("full refund");
+        assert_eq!(token_amount(&env.svm, &t.ata), 10_000 * USDC);
+    }
+    assert_eq!(token_amount(&env.svm, &env.vault), 0);
+    assert_eq!(market_state(&env).voided_fills, 1);
+    check_invariants(&env, &[&alice.pk(), &bob.pk()]);
+}
+
+#[test]
+fn fixing_cannot_start_after_window_and_never_started_aborts() {
+    let mut env = setup(cfg(3));
+    let alice = new_trader(&mut env, 50 * USDC);
+    place(&mut env, &alice, Side::Ask, 0, 100).expect("ask");
+    set_time(&mut env.svm, FIX_END);
+    expect_err(start_fixing(&mut env), "FixingWindowEnded");
+    abort(&mut env).expect("abort");
+    assert_eq!(market_state(&env).abort_reason, abort_reason::FIXING_NEVER_STARTED);
+    release(&mut env, &alice.pk(), 1).expect("permissionless release after abort");
+    assert_eq!(margin_state(&env, &alice.pk()).reserved_margin, 0);
+}
+
+#[test]
+fn abort_rejected_when_print_is_publishable() {
+    let mut env = setup(cfg(4));
+    set_time(&mut env.svm, FIX_START);
+    start_fixing(&mut env).unwrap();
+    for k in 0..5 {
+        set_time(&mut env.svm, FIX_START + 10 * k);
+        observe_ok(&mut env, 150 * USDC);
+    }
+    set_time(&mut env.svm, FIX_END);
+    expect_err(abort(&mut env), "FixingPublishable");
+    publish(&mut env).expect("publish");
+    // no fills -> straight to Converted
+    assert_eq!(market_state(&env).phase, Phase::Converted);
+}
+
+#[test]
+fn print_outside_envelope_is_rejected_then_aborts() {
+    let mut env = setup(cfg(5));
+    set_time(&mut env.svm, FIX_START);
+    start_fixing(&mut env).unwrap();
+    for k in 0..5 {
+        set_time(&mut env.svm, FIX_START + 10 * k);
+        observe_ok(&mut env, 200 * USDC); // above the 180 cap
+    }
+    set_time(&mut env.svm, FIX_END);
+    expect_err(publish(&mut env), "PrintOutsideEnvelope");
+    abort(&mut env).expect("abort");
+    assert_eq!(market_state(&env).abort_reason, abort_reason::PRINT_OUTSIDE_ENVELOPE);
+}
+
+#[test]
+fn all_spikes_no_inliers_aborts() {
+    let mut env = setup(cfg(6));
+    set_time(&mut env.svm, FIX_START);
+    start_fixing(&mut env).unwrap();
+    for (k, p) in [130u64, 140, 150, 160, 170].iter().enumerate() {
+        set_time(&mut env.svm, FIX_START + 10 * k as i64);
+        observe_ok(&mut env, p * USDC); // spread ±13% around median, dev limit 2%
+    }
+    set_time(&mut env.svm, FIX_END);
+    expect_err(publish(&mut env), "NotEnoughObservations");
+    abort(&mut env).expect("abort");
+    assert_eq!(market_state(&env).abort_reason, abort_reason::INSUFFICIENT_INLIERS);
+}
+
+#[test]
+fn reserve_covers_print_at_envelope_cap_with_max_basis() {
+    let mut env = setup(cfg(7));
+    let mpl = market_state(&env).margin_per_lot().unwrap();
+    let need = 1_000 * mpl; // exactly 18.5 USDC
+    let long = new_trader(&mut env, need);
+    let short = new_trader(&mut env, need);
+    expect_err(place(&mut env, &long, Side::Bid, 500, 1_001), "InsufficientMargin");
+    place(&mut env, &short, Side::Ask, 500, 1_000).unwrap();
+    place(&mut env, &long, Side::Bid, 500, 1_000).unwrap();
+    fix_and_publish(&mut env, &[180 * USDC; 5]);
+    let logs = convert(&mut env, 1, &long.pk(), &short.pk()).expect("convert");
+    assert!(!logs.iter().any(|l| l.contains("Undercollateralized")));
+    let m = market_state(&env);
+    for t in [&long, &short] {
+        let a = margin_state(&env, &t.pk());
+        assert_eq!(a.entry_price_e6, 185 * USDC);
+        let eq = math::equity(a.collateral_balance, a.open_position_size, a.entry_price_e6, m.current_mark()).unwrap();
+        let mm = math::position_requirement(a.open_position_size, m.current_mark(), m.maintenance_margin_bps).unwrap();
+        assert!(eq as i128 >= mm as i128, "worst-case reserve keeps account above maintenance");
+    }
+    check_invariants(&env, &[&long.pk(), &short.pk()]);
+}
+
+#[test]
+fn uncovered_bad_debt_pauses_withdrawals_until_recapitalized() {
+    let mut env = setup(cfg(8));
+    let long = new_trader(&mut env, 20 * USDC);
+    let short = new_trader(&mut env, 200 * USDC);
+    let liq = new_trader(&mut env, 500 * USDC);
+    place(&mut env, &short, Side::Ask, 0, 1_000).unwrap();
+    place(&mut env, &long, Side::Bid, 0, 1_000).unwrap();
+    fix_and_publish(&mut env, &[150 * USDC; 5]);
+    convert(&mut env, 1, &long.pk(), &short.pk()).unwrap();
+    set_time(&mut env.svm, FIX_END + 10);
+    set_mark(&mut env, 120 * USDC).unwrap(); // long loses 30 on 20 collateral
+    liquidate(&mut env, &liq, &long.pk()).expect("liquidate");
+    let m = market_state(&env);
+    assert_eq!(m.bad_debt, 10 * USDC);
+    assert_eq!(m.insurance_fund, 0);
+    expect_err(collateral(&mut env, &short, 1, false), "BadDebtOutstanding");
+    fund_insurance(&mut env, 12 * USDC).expect("recapitalize");
+    let m = market_state(&env);
+    assert_eq!((m.bad_debt, m.insurance_fund), (0, 2 * USDC));
+    collateral(&mut env, &short, 1 * USDC, false).expect("withdraw after recap");
+    check_invariants(&env, &[&long.pk(), &short.pk(), &liq.pk()]);
+}
+
+#[test]
+fn house_exposure_cap_enforced() {
+    let mut c = cfg(9);
+    c.max_house = 100;
+    let mut env = setup(c);
+    let a = new_trader(&mut env, 100 * USDC);
+    let b = new_trader(&mut env, 100 * USDC);
+    place(&mut env, &a, Side::Ask, 0, 1_000).unwrap();
+    place(&mut env, &b, Side::Bid, 0, 1_000).unwrap();
+    fix_and_publish(&mut env, &[150 * USDC; 5]);
+    convert(&mut env, 1, &b.pk(), &a.pk()).unwrap();
+    expect_err(close(&mut env, &b, 101), "HouseExposureLimit");
+    close(&mut env, &b, 100).expect("within cap");
+    // the other side can net the house back down
+    close(&mut env, &a, 100).expect("nets house to zero");
+    assert_eq!(market_state(&env).house_position_lots, 0);
+    check_invariants(&env, &[&a.pk(), &b.pk()]);
+}
+
+#[test]
+fn pyth_oracle_mode_end_to_end() {
+    let mut c = cfg(10);
+    c.oracle_mode = OracleMode::Pyth;
+    c.ref_price = 72 * USDC;
+    let mut env = setup(c);
+    let a = new_trader(&mut env, 100 * USDC);
+    let b = new_trader(&mut env, 100 * USDC);
+    place(&mut env, &a, Side::Ask, -3, 1_000).unwrap();
+    place(&mut env, &b, Side::Bid, -3, 1_000).unwrap();
+    set_time(&mut env.svm, FIX_START);
+    start_fixing(&mut env).unwrap();
+    let o = env.oracle.insecure_clone();
+    expect_err(observe(&mut env, &o, 72 * USDC), "WrongOracleMode");
+
+    let px = Pubkey::new_unique();
+    // Wrong owner
+    put_pyth(&mut env.svm, px, Pubkey::new_unique(), SOL_FEED, 7_234_591_001, 3_366_312, FIX_START, false);
+    expect_err(observe_pyth(&mut env, px), "InvalidOracleOwner");
+    // Partial verification
+    put_pyth(&mut env.svm, px, PYTH_RECEIVER_ID, SOL_FEED, 7_234_591_001, 3_366_312, FIX_START, true);
+    expect_err(observe_pyth(&mut env, px), "OracleNotFullyVerified");
+    // Wrong feed
+    put_pyth(&mut env.svm, px, PYTH_RECEIVER_ID, [3u8; 32], 7_234_591_001, 3_366_312, FIX_START, false);
+    expect_err(observe_pyth(&mut env, px), "OracleFeedMismatch");
+    // Published before the window opened
+    put_pyth(&mut env.svm, px, PYTH_RECEIVER_ID, SOL_FEED, 7_234_591_001, 3_366_312, FIX_START - 5, false);
+    expect_err(observe_pyth(&mut env, px), "OutsideFixingWindow");
+    // Wide confidence (2% > 1%)
+    put_pyth(&mut env.svm, px, PYTH_RECEIVER_ID, SOL_FEED, 7_200_000_000, 144_000_000, FIX_START, false);
+    expect_err(observe_pyth(&mut env, px), "OracleConfidenceTooWide");
+
+    let prices: [i64; 5] = [7_234_591_001, 7_240_000_000, 7_230_000_000, 7_236_000_000, 7_238_000_000];
+    for (k, p) in prices.iter().enumerate() {
+        let t = FIX_START + 10 * k as i64;
+        set_time(&mut env.svm, t);
+        put_pyth(&mut env.svm, px, PYTH_RECEIVER_ID, SOL_FEED, *p, 3_366_312, t, false);
+        observe_pyth(&mut env, px).expect("pyth observation");
+        if k == 0 {
+            set_time(&mut env.svm, t + 10);
+            expect_err(observe_pyth(&mut env, px), "OracleNotNewer");
+        }
+    }
+    // Stale: publish time 61s old
+    set_time(&mut env.svm, FIX_START + 120);
+    put_pyth(&mut env.svm, px, PYTH_RECEIVER_ID, SOL_FEED, 7_230_000_000, 1, FIX_START + 59, false);
+    expect_err(observe_pyth(&mut env, px), "StaleOracle");
+
+    set_time(&mut env.svm, FIX_END);
+    publish(&mut env).expect("publish pyth print");
+    let m = market_state(&env);
+    // mean of 72.345910, 72.40, 72.30, 72.36, 72.38 = 72.357182
+    assert_eq!(m.official_print_e6, 72_357_182);
+    convert(&mut env, 1, &b.pk(), &a.pk()).unwrap();
+    assert_eq!(margin_state(&env, &b.pk()).entry_price_e6, 72_327_182);
+    expect_err(set_mark(&mut env, 70 * USDC), "WrongOracleMode");
+    set_time(&mut env.svm, FIX_END + 20);
+    put_pyth(&mut env.svm, px, PYTH_RECEIVER_ID, SOL_FEED, 7_100_000_000, 1_000_000, FIX_END + 15, false);
+    mark_from_pyth(&mut env, px).expect("pyth mark");
+    let m = market_state(&env);
+    assert_eq!((m.post_print_mark_e6, m.mark_ts), (71 * USDC, FIX_END + 15));
+    expect_err(mark_from_pyth(&mut env, px), "OracleNotNewer");
+    close(&mut env, &b, 1_000).expect("close at pyth mark");
+    check_invariants(&env, &[&a.pk(), &b.pk()]);
+}
+
+#[test]
+fn market_config_validation() {
+    let mut c = cfg(11);
+    c.decimals = 9;
+    expect_err(try_setup(c).1, "UnsupportedCollateralDecimals");
+    let mut c = cfg(12);
+    c.fix_start = T0 - 1;
+    expect_err(try_setup(c).1, "FixingWindowInPast");
+    let mut c = cfg(13);
+    c.max_basis = 12_000; // 120 USD basis >= 120 USD envelope floor
+    expect_err(try_setup(c).1, "InvalidConfig");
+    let mut c = cfg(14);
+    c.min_obs = 40;
+    expect_err(try_setup(c).1, "InvalidConfig");
+    let mut c = cfg(15);
+    c.interval = 100; // 4 * 100s > 300s window
+    expect_err(try_setup(c).1, "InvalidConfig");
+    let _ = now_ts;
+    let _ = same_slot_time;
 }

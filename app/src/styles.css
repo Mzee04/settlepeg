@@ -121,3 +121,20 @@ code { color: var(--amber); font-size: 12px; }
   .printbox { grid-template-columns: 1fr 1fr; }
   .panel { overflow-x: auto; }
 }
+
+/* v2: terminal + aborted states */
+.rail { grid-template-columns: repeat(4, 1fr); }
+.form .row { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; margin: 6px 0; }
+.form .row.wrap { row-gap: 6px; }
+.form input { background: #0b1016; border: 1px solid var(--line2); color: var(--text); padding: 6px 8px; font: 12px var(--mono); }
+.form button, .row button { background: #151c25; color: var(--text); border: 1px solid var(--line2); padding: 6px 10px; font: 600 12px var(--sans); cursor: pointer; }
+.form button:disabled { opacity: 0.45; cursor: not-allowed; }
+.form button.primary { background: var(--amber); color: #111; border-color: var(--amber); margin: 4px 0; }
+button.link { background: none; border: 0; color: var(--blue); cursor: pointer; padding: 0 4px; font: inherit; }
+.seg { display: inline-flex; border: 1px solid var(--line2); }
+.seg button { border: 0 !important; }
+.seg button.on.bid { background: #143326; color: var(--bid); }
+.seg button.on.ask { background: #3a1a1e; color: var(--ask); }
+.events li.err { color: var(--ask); }
+.events li.ok { color: #b7c4d1; }
+.tbl tr.mid td { text-align: center; color: var(--amber); font: 600 11px var(--mono); letter-spacing: 0.06em; background: #12171f; }

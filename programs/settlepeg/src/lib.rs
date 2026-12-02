@@ -9,6 +9,7 @@ pub mod error;
 pub mod events;
 pub mod instructions;
 pub mod math;
+pub mod pyth;
 pub mod state;
 
 use anchor_lang::prelude::*;
@@ -46,6 +47,14 @@ pub mod settlepeg {
         instructions::handle_cancel_tas_order(ctx, order_id)
     }
 
+    pub fn release_order(ctx: Context<ReleaseOrder>, order_id: u64) -> Result<()> {
+        instructions::handle_release_order(ctx, order_id)
+    }
+
+    pub fn fund_insurance(ctx: Context<FundInsurance>, amount: u64) -> Result<()> {
+        instructions::handle_fund_insurance(ctx, amount)
+    }
+
     pub fn start_fixing(ctx: Context<StartFixing>) -> Result<()> {
         instructions::handle_start_fixing(ctx)
     }
@@ -54,16 +63,36 @@ pub mod settlepeg {
         instructions::handle_record_observation(ctx, price_e6)
     }
 
+    pub fn record_pyth_observation(ctx: Context<RecordPythObservation>) -> Result<()> {
+        instructions::handle_record_pyth_observation(ctx)
+    }
+
     pub fn publish_official_print(ctx: Context<PublishOfficialPrint>) -> Result<()> {
         instructions::handle_publish_official_print(ctx)
+    }
+
+    pub fn abort_fixing(ctx: Context<AbortFixing>) -> Result<()> {
+        instructions::handle_abort_fixing(ctx)
     }
 
     pub fn convert_fill(ctx: Context<ConvertFill>, fill_id: u64) -> Result<()> {
         instructions::handle_convert_fill(ctx, fill_id)
     }
 
+    pub fn void_fill(ctx: Context<VoidFill>, fill_id: u64) -> Result<()> {
+        instructions::handle_void_fill(ctx, fill_id)
+    }
+
     pub fn update_post_print_mark(ctx: Context<UpdateMark>, mark_e6: u64) -> Result<()> {
         instructions::handle_update_post_print_mark(ctx, mark_e6)
+    }
+
+    pub fn update_mark_from_pyth(ctx: Context<UpdateMarkFromPyth>) -> Result<()> {
+        instructions::handle_update_mark_from_pyth(ctx)
+    }
+
+    pub fn close_position(ctx: Context<ClosePosition>, lots: u64) -> Result<()> {
+        instructions::handle_close_position(ctx, lots)
     }
 
     pub fn liquidate_position(ctx: Context<LiquidatePosition>) -> Result<()> {
