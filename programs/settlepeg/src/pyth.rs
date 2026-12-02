@@ -12,6 +12,9 @@ use crate::error::SettlePegError;
 pub const PYTH_RECEIVER_ID: Pubkey = pubkey!("rec5EKMGg6MxZYaMdyBfgwp4d5rB9T1VQH5pJv5LtFJ");
 /// sha256("account:PriceUpdateV2")[..8]
 pub const PRICE_UPDATE_V2_DISC: [u8; 8] = [34, 241, 35, 99, 157, 126, 244, 205];
+/// Largest tolerated clock skew between a Pyth publish time and the cluster clock.
+/// Anything published further in the future is rejected instead of being treated as age 0.
+pub const MAX_FUTURE_DRIFT_SECS: i64 = 10;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct PythPrice {
@@ -69,6 +72,11 @@ pub fn parse_price_update(
     let publish_time = i64::from_le_bytes(rd(data, &mut o)?);
     require!(price > 0, SettlePegError::InvalidPrice);
     require!(publish_time > 0, SettlePegError::InvalidOracleAccount);
+    require!(
+        publish_time <= now.saturating_add(MAX_FUTURE_DRIFT_SECS),
+        SettlePegError::OracleFromFuture
+    );
+    // Within the drift tolerance a slightly-ahead publish time counts as age 0.
     let age = now.saturating_sub(publish_time).max(0);
     require!(age <= max_age_secs as i64, SettlePegError::StaleOracle);
     let p = price as u64;
@@ -159,6 +167,19 @@ pub mod tests {
         bad[0] ^= 0xff;
         assert!(parse_price_update(&bad, &SOL_FEED, 1_000, 60, 100).is_err());
         assert!(parse_price_update(&bad[..40], &SOL_FEED, 1_000, 60, 100).is_err());
+    }
+
+    #[test]
+    fn rejects_future_dated_beyond_drift() {
+        let d = build(None, SOL_FEED, 7_234_591_001, 3_366_312, -8, 1_000 + MAX_FUTURE_DRIFT_SECS);
+        // exactly at the tolerance: accepted, age clamps to 0
+        assert!(parse_price_update(&d, &SOL_FEED, 1_000, 60, 100).is_ok());
+        let d = build(None, SOL_FEED, 7_234_591_001, 3_366_312, -8, 1_000 + MAX_FUTURE_DRIFT_SECS + 1);
+        let e = parse_price_update(&d, &SOL_FEED, 1_000, 60, 100).unwrap_err();
+        assert_eq!(e, error!(SettlePegError::OracleFromFuture));
+        // far-future (e.g. year 2100) must never look "fresh"
+        let d = build(None, SOL_FEED, 7_234_591_001, 3_366_312, -8, 4_102_444_800);
+        assert!(parse_price_update(&d, &SOL_FEED, 1_000, 60, 100).is_err());
     }
 
     #[test]

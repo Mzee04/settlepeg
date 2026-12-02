@@ -104,4 +104,12 @@ pub enum SettlePegError {
     OracleConfidenceTooWide,
     #[msg("Pyth update is not newer than the previous observation")]
     OracleNotNewer,
+    #[msg("Pyth publish time is in the future beyond the allowed clock drift")]
+    OracleFromFuture,
+    #[msg("This fixing-window bucket already has an observation")]
+    ObservationBucketTaken,
+    #[msg("A fresh post-print oracle mark (after the fixing window) is required")]
+    PostPrintMarkRequired,
+    #[msg("Insurance-backed house equity cannot cover margin plus stress loss on this exposure")]
+    HouseUndercapitalized,
 }

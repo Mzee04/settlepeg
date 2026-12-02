@@ -301,8 +301,11 @@ fn free_margin(market: &Market, acct: &MarginAccount) -> Result<i64> {
     i64::try_from((eq as i128).checked_sub(locked).ok_or_else(ovf)?).map_err(|_| ovf())
 }
 
+/// Mark-dependent actions (liquidation, house close, withdraw with an open position) need an
+/// independent oracle mark taken strictly AFTER the fixing window. The official print is a
+/// historical settlement price and is never accepted as a live liquidation mark.
 fn require_fresh_mark(m: &Market, ts: i64) -> Result<()> {
-    require!(m.mark_ts > 0, SettlePegError::StaleMark);
+    require!(m.has_post_print_mark(), SettlePegError::PostPrintMarkRequired);
     let age = ts.checked_sub(m.mark_ts).ok_or_else(ovf)?;
     require!(age <= m.max_mark_age_secs as i64, SettlePegError::StaleMark);
     Ok(())
@@ -368,14 +371,16 @@ fn trade_house(m: &mut Market, delta: i64, price: u64) -> Result<i64> {
     Ok(r)
 }
 
-/// Global invariants checked after every collateral or position change.
+/// Global ACCOUNTING invariants checked after every collateral or position change.
+/// This is conservation of recorded balances, not economic solvency: see
+/// `math::protocol_is_actually_solvent` (off-chain view) and `math::house_margin_healthy`.
 fn assert_invariants(m: &Market, vault_amount: u64) -> Result<()> {
     require!(
         m.long_open_interest_lots == m.short_open_interest_lots,
         SettlePegError::AccountingInvariantViolation
     );
     require!(
-        math::is_solvent(vault_amount, m.bad_debt, m.total_cash, m.insurance_fund, m.sum_size_entry),
+        math::accounting_invariant_holds(vault_amount, m.bad_debt, m.total_cash, m.insurance_fund, m.sum_size_entry),
         SettlePegError::AccountingInvariantViolation
     );
     Ok(())
@@ -429,6 +434,14 @@ pub fn handle_initialize_market(ctx: Context<InitializeMarket>, p: MarketParams)
         .checked_mul(p.min_observation_interval_secs as i64)
         .ok_or_else(ovf)?;
     require!(needed_span < p.fixing_end_ts - p.fixing_start_ts, SettlePegError::InvalidConfig);
+    // Predetermined buckets: enough of them to reach min_observations, at most one per second
+    // of window, and never more than the observation buffer.
+    require!(
+        p.observation_buckets >= p.min_observations
+            && (p.observation_buckets as usize) <= MAX_OBSERVATIONS
+            && (p.observation_buckets as i64) <= p.fixing_end_ts - p.fixing_start_ts,
+        SettlePegError::InvalidConfig
+    );
     require!(p.max_deviation_bps > 0 && (p.max_deviation_bps as u64) < BPS, SettlePegError::InvalidConfig);
     require!(p.max_mark_age_secs > 0, SettlePegError::InvalidConfig);
     match p.oracle_mode {
@@ -482,6 +495,8 @@ pub fn handle_initialize_market(ctx: Context<InitializeMarket>, p: MarketParams)
     m.observations = Vec::new();
     m.max_mark_age_secs = p.max_mark_age_secs;
     m.max_house_exposure_lots = p.max_house_exposure_lots;
+    m.observation_buckets = p.observation_buckets;
+    m.observation_bucket_mask = 0;
     m.next_order_id = 1;
     m.next_fill_id = 1;
     m.next_fill_to_convert = 1;
@@ -794,6 +809,8 @@ pub fn handle_start_fixing(ctx: Context<StartFixing>) -> Result<()> {
     Ok(())
 }
 
+/// `oracle_publish_time` is the time the sampled price refers to (Pyth publish time, or the
+/// cluster time for authority observations); it decides the observation's bucket.
 fn push_observation(
     m: &mut Market,
     market_key: Pubkey,
@@ -811,7 +828,11 @@ fn push_observation(
         let gap = ts.checked_sub(last.ts).ok_or_else(ovf)?;
         require!(gap >= m.min_observation_interval_secs as i64, SettlePegError::ObservationTooSoon);
     }
+    let bucket = m.observation_bucket(oracle_publish_time).ok_or(SettlePegError::OutsideFixingWindow)?;
+    let bit = 1u32.checked_shl(bucket as u32).ok_or_else(ovf)?;
+    require!(m.observation_bucket_mask & bit == 0, SettlePegError::ObservationBucketTaken);
     require!(m.observations.len() < MAX_OBSERVATIONS, SettlePegError::ObservationBufferFull);
+    m.observation_bucket_mask |= bit;
     m.observations.push(Observation { slot, ts, price_e6 });
     let index = u8::try_from(m.observations.len() - 1).map_err(|_| ovf())?;
     emit!(ObservationRecorded { market: market_key, slot, ts, price_e6, index, from_pyth, oracle_publish_time });
@@ -886,8 +907,9 @@ pub fn handle_publish_official_print(ctx: Context<PublishOfficialPrint>) -> Resu
     m.print_slot = slot;
     m.print_ts = ts;
     m.window_hash = window_hash;
-    m.post_print_mark_e6 = r.official_print_e6;
-    m.mark_ts = ts;
+    // Deliberately NOT stamping a mark here: the print is a historical settlement price.
+    // Liquidation / house closes / mark-dependent withdrawals wait for an independent
+    // post-window oracle mark (update_post_print_mark / update_mark_from_pyth).
     m.phase = if m.total_fills == 0 { Phase::Converted } else { Phase::Printed };
 
     emit!(OfficialPrintPublished {
@@ -1025,6 +1047,7 @@ pub fn handle_update_post_print_mark(ctx: Context<UpdateMark>, mark_e6: u64) -> 
     require!(m.oracle_mode == OracleMode::Authority, SettlePegError::WrongOracleMode);
     require!(m.phase == Phase::Printed || m.phase == Phase::Converted, SettlePegError::WrongPhase);
     require!(mark_e6 > 0, SettlePegError::InvalidPrice);
+    require!(ts > m.fixing_end_ts, SettlePegError::PostPrintMarkRequired);
     m.post_print_mark_e6 = mark_e6;
     m.mark_ts = ts;
     emit!(MarkUpdated { market: market_key, mark_e6, ts, from_pyth: false });
@@ -1045,6 +1068,8 @@ pub fn handle_update_mark_from_pyth(ctx: Context<UpdateMarkFromPyth>) -> Result<
         m.max_conf_bps,
     )?;
     require!(px.publish_time > m.last_oracle_publish_time, SettlePegError::OracleNotNewer);
+    // An independent mark must be a price published after the fixing window closed.
+    require!(px.publish_time > m.fixing_end_ts, SettlePegError::PostPrintMarkRequired);
     m.last_oracle_publish_time = px.publish_time;
     m.post_print_mark_e6 = px.price_e6;
     // Staleness is measured from the oracle's own publish time.
@@ -1068,15 +1093,35 @@ pub fn handle_close_position(ctx: Context<ClosePosition>, lots: u64) -> Result<(
     let l = i64_of(lots)?;
     let trader_delta = if size > 0 { l.checked_neg().ok_or_else(ovf)? } else { l };
     let house_delta = trader_delta.checked_neg().ok_or_else(ovf)?;
-    let house_after = m.house_position_lots.checked_add(house_delta).ok_or_else(ovf)?;
+    let house_before = m.house_position_lots;
+    let house_after = house_before.checked_add(house_delta).ok_or_else(ovf)?;
+    // Risk-reducing for the house: flattens it, or shrinks it without flipping sides.
+    let house_reduces = house_after == 0
+        || (house_after.signum() == house_before.signum() && house_after.unsigned_abs() < house_before.unsigned_abs());
     require!(
-        house_after.unsigned_abs() <= m.max_house_exposure_lots,
+        house_reduces || house_after.unsigned_abs() <= m.max_house_exposure_lots,
         SettlePegError::HouseExposureLimit
     );
     let mark = m.current_mark();
     let realized = trade_account(m, acct, trader_delta, mark)?;
     require!(acct.collateral_balance >= 0, SettlePegError::InsolventUseLiquidation);
     trade_house(m, house_delta, mark)?;
+    if !house_reduces {
+        // The insurance fund is the house's only capital: after taking the exposure, house
+        // equity (insurance + house uPnL at mark) must cover IM + a stress move equal to the
+        // market's declared envelope width.
+        require!(
+            math::house_margin_healthy(
+                m.insurance_fund,
+                m.house_position_lots,
+                m.house_entry_price_e6,
+                mark,
+                m.initial_margin_bps,
+                m.max_print_move_bps,
+            )?,
+            SettlePegError::HouseUndercapitalized
+        );
+    }
     assert_invariants(m, ctx.accounts.vault.amount)?;
     emit!(PositionClosed {
         market: market_key,
@@ -1093,7 +1138,9 @@ pub fn handle_liquidate_position(ctx: Context<LiquidatePosition>) -> Result<()> 
     let (ts, _) = now()?;
     let market_key = ctx.accounts.market.key();
     let m = &mut ctx.accounts.market;
-    require!(m.phase == Phase::Printed || m.phase == Phase::Converted, SettlePegError::WrongPhase);
+    // Never during Printed: with conversions still pending, an account's real exposure and
+    // equity are incomplete (pending fills hold reserves, not positions).
+    require!(m.phase == Phase::Converted, SettlePegError::WrongPhase);
     require_fresh_mark(m, ts)?;
     require_keys_neq!(
         ctx.accounts.target_account.key(),

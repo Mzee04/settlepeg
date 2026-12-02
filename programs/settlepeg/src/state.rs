@@ -99,6 +99,10 @@ pub struct MarketParams {
     pub max_conf_bps: u16,
     pub max_mark_age_secs: u32,
     pub max_house_exposure_lots: u64,
+    /// Number of equal, predetermined buckets the fixing window is divided into.
+    /// At most one observation is accepted per bucket, so observations are spread over the
+    /// whole window and can never fill the buffer early. min_observations <= buckets <= 32.
+    pub observation_buckets: u8,
 }
 
 #[account]
@@ -186,6 +190,11 @@ pub struct Market {
     pub sum_size_entry: i128,
     pub total_deposited: u64,
     pub total_withdrawn: u64,
+
+    // Fixing-window buckets (appended for layout stability)
+    pub observation_buckets: u8,
+    /// Bit i set = bucket i already holds an observation.
+    pub observation_bucket_mask: u32,
 }
 
 impl Market {
@@ -198,6 +207,17 @@ impl Market {
             self.tick_size_e6,
             self.initial_margin_bps,
         )
+    }
+
+    /// Deterministic bucket index of a timestamp inside [fixing_start, fixing_end).
+    pub fn observation_bucket(&self, t: i64) -> Option<u8> {
+        crate::math::observation_bucket(self.fixing_start_ts, self.fixing_end_ts, self.observation_buckets, t)
+    }
+
+    /// True once an independent oracle mark taken strictly after the fixing window exists.
+    /// The historical official print is never treated as a live liquidation mark.
+    pub fn has_post_print_mark(&self) -> bool {
+        self.post_print_mark_e6 > 0 && self.mark_ts > self.fixing_end_ts
     }
 
     pub fn current_mark(&self) -> u64 {

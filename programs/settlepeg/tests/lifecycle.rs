@@ -165,6 +165,7 @@ struct Cfg {
     max_mark_age: u32,
     fix_start: i64,
     decimals: u8,
+    buckets: u8,
 }
 
 fn cfg(market_id: u64) -> Cfg {
@@ -180,6 +181,7 @@ fn cfg(market_id: u64) -> Cfg {
         max_mark_age: 600,
         fix_start: FIX_START,
         decimals: 6,
+        buckets: 30, // 300s window -> 10s buckets
     }
 }
 
@@ -208,6 +210,7 @@ fn params(c: &Cfg, oracle: Pubkey) -> MarketParams {
         max_conf_bps: 100,
         max_mark_age_secs: c.max_mark_age,
         max_house_exposure_lots: c.max_house,
+        observation_buckets: c.buckets,
     }
 }
 
@@ -285,12 +288,37 @@ fn check_invariants(env: &Env, owners: &[&Pubkey]) {
     assert_eq!(net, 0, "net position (incl. house) is zero");
     assert_eq!(cash, m.total_cash, "total_cash tracks sum of balances");
     assert_eq!(se, m.sum_size_entry, "sum(size*entry) tracked");
-    assert!(math::is_solvent(vault, m.bad_debt, m.total_cash, m.insurance_fund, m.sum_size_entry), "solvent");
+    assert!(
+        math::accounting_invariant_holds(vault, m.bad_debt, m.total_cash, m.insurance_fund, m.sum_size_entry),
+        "accounting conservation"
+    );
     assert_eq!(
         vault as i128,
         m.total_deposited as i128 - m.total_withdrawn as i128 + insurance_inflows(env) as i128,
         "vault = deposits - withdrawals + insurance funding"
     );
+}
+
+/// Economic solvency at the market's current mark (independent of the accounting identity).
+fn solvency(env: &Env, owners: &[&Pubkey]) -> math::SolvencyReport {
+    let m = market_state(env);
+    let mark = m.current_mark();
+    let eqs: Vec<i64> = owners
+        .iter()
+        .map(|o| {
+            let a = margin_state(env, o);
+            math::equity(a.collateral_balance, a.open_position_size, a.entry_price_e6, mark).unwrap()
+        })
+        .collect();
+    math::protocol_is_actually_solvent(
+        token_amount(&env.svm, &env.vault),
+        m.insurance_fund,
+        m.house_position_lots,
+        m.house_entry_price_e6,
+        mark,
+        &eqs,
+    )
+    .unwrap()
 }
 
 fn insurance_inflows(env: &Env) -> u64 {
@@ -565,14 +593,15 @@ fn full_tas_lifecycle() {
     assert_eq!(m.official_print_e6, 0, "print must not exist while quoting");
     assert_eq!((m.min_settlement_price_e6, m.max_settlement_price_e6), (120 * USDC, 180 * USDC));
     let mpl = m.margin_per_lot().unwrap();
-    assert_eq!(mpl, 18_500); // (180 envelope cap + 5 max basis) * 10% / 1000 lots
+    // IM 10% on (180 envelope cap + 5 max basis) = 18.5, plus 5 adverse basis = 23.5 USD/SOL
+    assert_eq!(mpl, 23_500);
 
     let alice = new_trader(&mut env, 100 * USDC);
     let bob = new_trader(&mut env, 100 * USDC);
     let carol = new_trader(&mut env, 100 * USDC);
     let dave = new_trader(&mut env, 1_000 * USDC);
     let eve = new_trader(&mut env, 8 * USDC);
-    let chuck = new_trader(&mut env, 6 * USDC);
+    let chuck = new_trader(&mut env, 7_050_000); // exactly 300 lots of worst-case reserve
     let all = [alice.pk(), bob.pk(), carol.pk(), dave.pk(), eve.pk(), chuck.pk()];
     let all_refs: Vec<&Pubkey> = all.iter().collect();
     check_invariants(&env, &all_refs);
@@ -669,10 +698,16 @@ fn full_tas_lifecycle() {
     assert!(book_state(&env).asks.is_empty());
     check_invariants(&env, &all_refs);
 
+    // ---- The historical print is NOT a live mark ----
+    assert!(!market_state(&env).has_post_print_mark());
+    expect_err(liquidate(&mut env, &dave, &chuck.pk()), "PostPrintMarkRequired");
+    expect_err(close(&mut env, &carol, 10), "PostPrintMarkRequired");
+    expect_err(collateral(&mut env, &carol, 1, false), "PostPrintMarkRequired");
+
     // ---- Insurance + liquidation with insurance-covered shortfall ----
     fund_insurance(&mut env, 50 * USDC).expect("fund insurance");
     set_time(&mut env.svm, FIX_END + 30);
-    set_mark(&mut env, 128 * USDC).expect("mark 128");
+    set_mark(&mut env, 125 * USDC).expect("mark 125");
     expect_err(liquidate(&mut env, &dave, &alice.pk()), "AccountHealthy");
     expect_err(liquidate(&mut env, &dave, &dave.pk()), "ConstraintDuplicateMutableAccount");
     expect_err(close(&mut env, &chuck, 300), "InsolventUseLiquidation");
@@ -680,28 +715,35 @@ fn full_tas_lifecycle() {
     let ch = margin_state(&env, &chuck.pk());
     assert_eq!((ch.open_position_size, ch.collateral_balance), (0, 0));
     let m = market_state(&env);
-    // chuck: 6 - 300*(150.10-128)/1000 = -0.63 -> covered by insurance
-    assert_eq!(m.insurance_fund, 50 * USDC - 630_000);
+    // chuck: 7.05 - 300*(150.10-125)/1000 = -0.48 -> covered by insurance
+    assert_eq!(m.insurance_fund, 50 * USDC - 480_000);
     assert_eq!(m.bad_debt, 0);
     let d = margin_state(&env, &dave.pk());
-    assert_eq!((d.open_position_size, d.entry_price_e6), (300, 128 * USDC));
+    assert_eq!((d.open_position_size, d.entry_price_e6), (300, 125 * USDC));
     check_invariants(&env, &all_refs);
+    assert!(solvency(&env, &all_refs).solvent);
 
     // ---- Reduce-only close against the insurance-backed house ----
     expect_err(close(&mut env, &carol, 1_501), "CloseExceedsPosition");
     close(&mut env, &carol, 500).expect("carol partial close");
     let c = margin_state(&env, &carol.pk());
     assert_eq!(c.open_position_size, 1_000);
-    assert_eq!(c.collateral_balance, (100 * USDC - 11_050_000) as i64);
+    assert_eq!(c.collateral_balance, (100 * USDC - 12_550_000) as i64);
     close(&mut env, &bob, 800).expect("bob full close");
     let bm = margin_state(&env, &bob.pk());
-    assert_eq!((bm.open_position_size, bm.collateral_balance), (0, (100 * USDC + 17_680_000) as i64));
-    assert_eq!(market_state(&env).house_position_lots, -300);
+    assert_eq!((bm.open_position_size, bm.collateral_balance), (0, (100 * USDC + 20_080_000) as i64));
+    let m = market_state(&env);
+    assert_eq!(m.house_position_lots, -300);
+    assert!(math::house_margin_healthy(
+        m.insurance_fund, m.house_position_lots, m.house_entry_price_e6, m.current_mark(),
+        m.initial_margin_bps, m.max_print_move_bps
+    ).unwrap());
     check_invariants(&env, &all_refs);
+    assert!(solvency(&env, &all_refs).solvent);
 
     // Bob withdraws everything, profit included.
-    collateral(&mut env, &bob, 117_680_000, false).expect("bob withdraw all");
-    assert_eq!(token_amount(&env.svm, &bob.ata), 10_017_680_000);
+    collateral(&mut env, &bob, 120_080_000, false).expect("bob withdraw all");
+    assert_eq!(token_amount(&env.svm, &bob.ata), 10_020_080_000);
 
     // ---- Stale mark blocks risk actions ----
     set_time(&mut env.svm, FIX_END + 30 + 601);
@@ -813,7 +855,7 @@ fn all_spikes_no_inliers_aborts() {
 fn reserve_covers_print_at_envelope_cap_with_max_basis() {
     let mut env = setup(cfg(7));
     let mpl = market_state(&env).margin_per_lot().unwrap();
-    let need = 1_000 * mpl; // exactly 18.5 USDC
+    let need = 1_000 * mpl; // exactly 23.5 USDC
     let long = new_trader(&mut env, need);
     let short = new_trader(&mut env, need);
     expect_err(place(&mut env, &long, Side::Bid, 500, 1_001), "InsufficientMargin");
@@ -827,16 +869,42 @@ fn reserve_covers_print_at_envelope_cap_with_max_basis() {
         let a = margin_state(&env, &t.pk());
         assert_eq!(a.entry_price_e6, 185 * USDC);
         let eq = math::equity(a.collateral_balance, a.open_position_size, a.entry_price_e6, m.current_mark()).unwrap();
-        let mm = math::position_requirement(a.open_position_size, m.current_mark(), m.maintenance_margin_bps).unwrap();
-        assert!(eq as i128 >= mm as i128, "worst-case reserve keeps account above maintenance");
+        let im = math::position_requirement(a.open_position_size, m.current_mark(), m.initial_margin_bps).unwrap();
+        assert!(eq as i128 >= im as i128, "worst-case reserve keeps account above INITIAL margin");
     }
+    // The long paid the maximum adverse basis: 23.5 reserve - 5 basis loss = 18.5 >= 18 IM.
+    let l = margin_state(&env, &long.pk());
+    assert_eq!(math::equity(l.collateral_balance, 1_000, l.entry_price_e6, 180 * USDC).unwrap(), 18_500_000);
+    check_invariants(&env, &[&long.pk(), &short.pk()]);
+}
+
+#[test]
+fn max_adverse_basis_short_still_meets_initial_margin_at_conversion() {
+    // Short sells at -max basis; print lands on the envelope cap. Entry 175, marked at 180.
+    let mut env = setup(cfg(16));
+    let mpl = market_state(&env).margin_per_lot().unwrap();
+    let short = new_trader(&mut env, 1_000 * mpl);
+    let long = new_trader(&mut env, 1_000 * mpl);
+    place(&mut env, &short, Side::Ask, -500, 1_000).unwrap();
+    place(&mut env, &long, Side::Bid, -500, 1_000).unwrap();
+    fix_and_publish(&mut env, &[180 * USDC; 5]);
+    convert(&mut env, 1, &long.pk(), &short.pk()).expect("convert");
+    let m = market_state(&env);
+    let s = margin_state(&env, &short.pk());
+    assert_eq!((s.open_position_size, s.entry_price_e6), (-1_000, 175 * USDC));
+    let eq = math::equity(s.collateral_balance, s.open_position_size, s.entry_price_e6, m.current_mark()).unwrap();
+    let im = math::position_requirement(s.open_position_size, m.current_mark(), m.initial_margin_bps).unwrap();
+    assert_eq!((eq, im), (18_500_000, 18_000_000));
+    assert!(eq >= im as i64);
+    // With the old IM-only reserve (18.5 per SOL) the same short would sit at 13.5 < 18 IM.
+    assert!(18_500_000i64 - 5_000_000 < im as i64);
     check_invariants(&env, &[&long.pk(), &short.pk()]);
 }
 
 #[test]
 fn uncovered_bad_debt_pauses_withdrawals_until_recapitalized() {
     let mut env = setup(cfg(8));
-    let long = new_trader(&mut env, 20 * USDC);
+    let long = new_trader(&mut env, 23_500_000); // exactly 1000 lots of reserve
     let short = new_trader(&mut env, 200 * USDC);
     let liq = new_trader(&mut env, 500 * USDC);
     place(&mut env, &short, Side::Ask, 0, 1_000).unwrap();
@@ -844,15 +912,26 @@ fn uncovered_bad_debt_pauses_withdrawals_until_recapitalized() {
     fix_and_publish(&mut env, &[150 * USDC; 5]);
     convert(&mut env, 1, &long.pk(), &short.pk()).unwrap();
     set_time(&mut env.svm, FIX_END + 10);
-    set_mark(&mut env, 120 * USDC).unwrap(); // long loses 30 on 20 collateral
+    set_mark(&mut env, 120 * USDC).unwrap(); // long loses 30 on 23.5 collateral
+    let owners = [long.pk(), short.pk(), liq.pk()];
+    let refs: Vec<&Pubkey> = owners.iter().collect();
+    // Before liquidation: accounting conserves, but the protocol is NOT actually solvent
+    // (hidden insolvent account with -6.5 equity).
+    check_invariants(&env, &refs);
+    let r = solvency(&env, &refs);
+    assert_eq!((r.solvent, r.insolvent_accounts, r.hidden_shortfall), (false, 1, 6_500_000));
     liquidate(&mut env, &liq, &long.pk()).expect("liquidate");
     let m = market_state(&env);
-    assert_eq!(m.bad_debt, 10 * USDC);
+    assert_eq!(m.bad_debt, 6_500_000);
     assert_eq!(m.insurance_fund, 0);
+    // Bad debt: conservation still holds (bad debt is on the asset side) ... but not solvent.
+    check_invariants(&env, &refs);
+    assert!(!solvency(&env, &refs).solvent);
     expect_err(collateral(&mut env, &short, 1, false), "BadDebtOutstanding");
     fund_insurance(&mut env, 12 * USDC).expect("recapitalize");
     let m = market_state(&env);
-    assert_eq!((m.bad_debt, m.insurance_fund), (0, 2 * USDC));
+    assert_eq!((m.bad_debt, m.insurance_fund), (0, 5_500_000));
+    assert!(solvency(&env, &refs).solvent);
     collateral(&mut env, &short, 1 * USDC, false).expect("withdraw after recap");
     check_invariants(&env, &[&long.pk(), &short.pk(), &liq.pk()]);
 }
@@ -868,6 +947,9 @@ fn house_exposure_cap_enforced() {
     place(&mut env, &b, Side::Bid, 0, 1_000).unwrap();
     fix_and_publish(&mut env, &[150 * USDC; 5]);
     convert(&mut env, 1, &b.pk(), &a.pk()).unwrap();
+    fund_insurance(&mut env, 50 * USDC).unwrap();
+    set_time(&mut env.svm, FIX_END + 10);
+    set_mark(&mut env, 150 * USDC).unwrap();
     expect_err(close(&mut env, &b, 101), "HouseExposureLimit");
     close(&mut env, &b, 100).expect("within cap");
     // the other side can net the house back down
@@ -908,6 +990,10 @@ fn pyth_oracle_mode_end_to_end() {
     put_pyth(&mut env.svm, px, PYTH_RECEIVER_ID, SOL_FEED, 7_200_000_000, 144_000_000, FIX_START, false);
     expect_err(observe_pyth(&mut env, px), "OracleConfidenceTooWide");
 
+    // Future-dated beyond the 10s clock-drift tolerance
+    put_pyth(&mut env.svm, px, PYTH_RECEIVER_ID, SOL_FEED, 7_234_591_001, 3_366_312, FIX_START + 11, false);
+    expect_err(observe_pyth(&mut env, px), "OracleFromFuture");
+
     let prices: [i64; 5] = [7_234_591_001, 7_240_000_000, 7_230_000_000, 7_236_000_000, 7_238_000_000];
     for (k, p) in prices.iter().enumerate() {
         let t = FIX_START + 10 * k as i64;
@@ -933,11 +1019,20 @@ fn pyth_oracle_mode_end_to_end() {
     assert_eq!(margin_state(&env, &b.pk()).entry_price_e6, 72_327_182);
     expect_err(set_mark(&mut env, 70 * USDC), "WrongOracleMode");
     set_time(&mut env.svm, FIX_END + 20);
+    // A newer Pyth price that was still published INSIDE the fixing window is not an
+    // independent post-print mark.
+    put_pyth(&mut env.svm, px, PYTH_RECEIVER_ID, SOL_FEED, 7_100_000_000, 1_000_000, FIX_END - 1, false);
+    expect_err(mark_from_pyth(&mut env, px), "PostPrintMarkRequired");
+    expect_err(close(&mut env, &b, 1_000), "PostPrintMarkRequired");
     put_pyth(&mut env.svm, px, PYTH_RECEIVER_ID, SOL_FEED, 7_100_000_000, 1_000_000, FIX_END + 15, false);
     mark_from_pyth(&mut env, px).expect("pyth mark");
     let m = market_state(&env);
     assert_eq!((m.post_print_mark_e6, m.mark_ts), (71 * USDC, FIX_END + 15));
     expect_err(mark_from_pyth(&mut env, px), "OracleNotNewer");
+    // The house has no capital yet: taking 1 SOL of exposure is refused...
+    expect_err(close(&mut env, &b, 1_000), "HouseUndercapitalized");
+    // ...until insurance covers IM 10% + 20% stress on 71 USD = 21.3 USDC.
+    fund_insurance(&mut env, 25 * USDC).unwrap();
     close(&mut env, &b, 1_000).expect("close at pyth mark");
     check_invariants(&env, &[&a.pk(), &b.pk()]);
 }
@@ -959,6 +1054,232 @@ fn market_config_validation() {
     let mut c = cfg(15);
     c.interval = 100; // 4 * 100s > 300s window
     expect_err(try_setup(c).1, "InvalidConfig");
+    let mut c = cfg(17);
+    c.buckets = 4; // fewer buckets than min_observations (5)
+    expect_err(try_setup(c).1, "InvalidConfig");
+    let mut c = cfg(18);
+    c.buckets = 33; // more than the observation buffer
+    expect_err(try_setup(c).1, "InvalidConfig");
     let _ = now_ts;
     let _ = same_slot_time;
+}
+
+// ---------------------------------------------------------------------------
+// Regression tests for the second review
+// ---------------------------------------------------------------------------
+
+#[test]
+fn liquidation_blocked_while_conversion_pending() {
+    let mut env = setup(cfg(20));
+    let a = new_trader(&mut env, 30 * USDC);
+    let b = new_trader(&mut env, 30 * USDC);
+    let c = new_trader(&mut env, 30 * USDC);
+    let liq = new_trader(&mut env, 500 * USDC);
+    place(&mut env, &a, Side::Ask, 0, 1_000).unwrap();
+    place(&mut env, &b, Side::Bid, 0, 500).unwrap(); // fill 1
+    place(&mut env, &c, Side::Bid, 0, 500).unwrap(); // fill 2
+    fix_and_publish(&mut env, &[150 * USDC; 5]);
+    convert(&mut env, 1, &b.pk(), &a.pk()).unwrap();
+    assert_eq!(market_state(&env).phase, Phase::Printed, "fill 2 still pending");
+    // Fresh independent mark that makes b deeply underwater...
+    set_time(&mut env.svm, FIX_END + 10);
+    set_mark(&mut env, 90 * USDC).unwrap();
+    // ...still cannot be liquidated while any conversion is pending.
+    expect_err(liquidate(&mut env, &liq, &b.pk()), "WrongPhase");
+    convert(&mut env, 2, &c.pk(), &a.pk()).unwrap();
+    assert_eq!(market_state(&env).phase, Phase::Converted);
+    liquidate(&mut env, &liq, &b.pk()).expect("liquidate once fully converted");
+    check_invariants(&env, &[&a.pk(), &b.pk(), &c.pk(), &liq.pk()]);
+}
+
+#[test]
+fn historical_print_is_not_a_live_mark() {
+    let mut env = setup(cfg(21));
+    let a = new_trader(&mut env, 100 * USDC);
+    let b = new_trader(&mut env, 100 * USDC);
+    let liq = new_trader(&mut env, 500 * USDC);
+    place(&mut env, &a, Side::Ask, 0, 1_000).unwrap();
+    place(&mut env, &b, Side::Bid, 0, 1_000).unwrap();
+    fix_and_publish(&mut env, &[150 * USDC; 5]);
+    let m = market_state(&env);
+    assert_eq!((m.post_print_mark_e6, m.mark_ts), (0, 0), "publish must not stamp a mark");
+    convert(&mut env, 1, &b.pk(), &a.pk()).unwrap();
+    fund_insurance(&mut env, 100 * USDC).unwrap();
+    // Only the historical print exists: every mark-dependent action is refused.
+    expect_err(liquidate(&mut env, &liq, &b.pk()), "PostPrintMarkRequired");
+    expect_err(close(&mut env, &b, 100), "PostPrintMarkRequired");
+    expect_err(collateral(&mut env, &b, 1, false), "PostPrintMarkRequired");
+    // Withdrawals without an open position don't depend on a mark.
+    collateral(&mut env, &liq, 1 * USDC, false).expect("flat account withdraws");
+    // An authority mark stamped at exactly the window end is not "after" the window.
+    set_time(&mut env.svm, FIX_END);
+    expect_err(set_mark(&mut env, 150 * USDC), "PostPrintMarkRequired");
+    set_time(&mut env.svm, FIX_END + 1);
+    set_mark(&mut env, 150 * USDC).expect("independent post-window mark");
+    assert!(market_state(&env).has_post_print_mark());
+    close(&mut env, &b, 100).expect("close with fresh mark");
+    collateral(&mut env, &b, 1 * USDC, false).expect("withdraw with fresh mark");
+    expect_err(liquidate(&mut env, &liq, &a.pk()), "AccountHealthy");
+    check_invariants(&env, &[&a.pk(), &b.pk(), &liq.pk()]);
+}
+
+#[test]
+fn house_requires_insurance_backed_margin_but_allows_risk_reduction() {
+    let mut env = setup(cfg(22));
+    let a = new_trader(&mut env, 200 * USDC);
+    let b = new_trader(&mut env, 200 * USDC);
+    place(&mut env, &a, Side::Ask, 0, 2_000).unwrap();
+    place(&mut env, &b, Side::Bid, 0, 2_000).unwrap();
+    fix_and_publish(&mut env, &[150 * USDC; 5]);
+    convert(&mut env, 1, &b.pk(), &a.pk()).unwrap();
+    set_time(&mut env.svm, FIX_END + 10);
+    set_mark(&mut env, 150 * USDC).unwrap();
+    // No insurance: the house has zero capital and refuses any new exposure.
+    expect_err(close(&mut env, &b, 100), "HouseUndercapitalized");
+    // 10 USDC covers 0.2 SOL: IM 3 + stress 6 = 9 ... but not 0.3 SOL (13.5).
+    fund_insurance(&mut env, 10 * USDC).unwrap();
+    expect_err(close(&mut env, &b, 300), "HouseUndercapitalized");
+    close(&mut env, &b, 200).expect("house takes exposure it can margin");
+    let m = market_state(&env);
+    assert_eq!(m.house_position_lots, 200);
+    // Mark falls: the house long is now losing and below its margin requirement.
+    set_time(&mut env.svm, FIX_END + 20);
+    set_mark(&mut env, 120 * USDC).unwrap();
+    let m = market_state(&env);
+    assert!(!math::house_margin_healthy(
+        m.insurance_fund, m.house_position_lots, m.house_entry_price_e6, m.current_mark(),
+        m.initial_margin_bps, m.max_print_move_bps
+    ).unwrap());
+    // Increasing the house further is refused...
+    expect_err(close(&mut env, &b, 10), "HouseUndercapitalized");
+    // ...but a trade that REDUCES |house| is always allowed, even while house margin is tight.
+    close(&mut env, &a, 150).expect("risk-reducing close accepted");
+    assert_eq!(market_state(&env).house_position_lots, 50);
+    // Flipping through zero creates fresh exposure on the other side -> checked again.
+    expect_err(close(&mut env, &a, 1_000), "HouseUndercapitalized");
+    close(&mut env, &a, 50).expect("flatten the house");
+    assert_eq!(market_state(&env).house_position_lots, 0);
+    check_invariants(&env, &[&a.pk(), &b.pk()]);
+}
+
+#[test]
+fn fixing_buckets_enforce_one_observation_each() {
+    let mut c = cfg(23);
+    c.buckets = 10; // 300s window -> 30s buckets
+    let mut env = setup(c);
+    set_time(&mut env.svm, FIX_START);
+    start_fixing(&mut env).unwrap();
+    observe_ok(&mut env, 150 * USDC); // bucket 0
+    set_time(&mut env.svm, FIX_START + 15);
+    let o = env.oracle.insecure_clone();
+    expect_err(observe(&mut env, &o, 150 * USDC), "ObservationBucketTaken");
+    set_time(&mut env.svm, FIX_START + 29);
+    expect_err(observe(&mut env, &o, 150 * USDC), "ObservationBucketTaken");
+    set_time(&mut env.svm, FIX_START + 30);
+    observe_ok(&mut env, 150 * USDC); // bucket 1
+    // Clustering is impossible: 5 observations need 5 distinct 30s buckets (>= 120s spread).
+    for k in 2..10 {
+        set_time(&mut env.svm, FIX_START + 30 * k);
+        observe_ok(&mut env, 150 * USDC);
+    }
+    let m = market_state(&env);
+    assert_eq!(m.observations.len(), 10);
+    assert_eq!(m.observation_bucket_mask, (1 << 10) - 1);
+    // Every bucket used: the buffer can never fill beyond the bucket count.
+    set_time(&mut env.svm, FIX_START + 299);
+    expect_err(observe(&mut env, &o, 150 * USDC), "ObservationBucketTaken");
+    set_time(&mut env.svm, FIX_END);
+    publish(&mut env).expect("publish");
+    let ts: Vec<i64> = market_state(&env).observations.iter().map(|x| x.ts - FIX_START).collect();
+    assert_eq!(ts, (0..10).map(|k| 30 * k).collect::<Vec<_>>());
+}
+
+#[test]
+fn pyth_bucket_uses_publish_time_and_short_window_scales() {
+    // Short 60s demo-style window with 6 buckets of 10s, Pyth mode.
+    let mut c = cfg(24);
+    c.oracle_mode = OracleMode::Pyth;
+    c.ref_price = 72 * USDC;
+    c.buckets = 30;
+    let mut env = setup(c);
+    set_time(&mut env.svm, FIX_START);
+    start_fixing(&mut env).unwrap();
+    let px = Pubkey::new_unique();
+    put_pyth(&mut env.svm, px, PYTH_RECEIVER_ID, SOL_FEED, 7_200_000_000, 1_000_000, FIX_START + 1, false);
+    set_time(&mut env.svm, FIX_START + 3);
+    observe_pyth(&mut env, px).expect("bucket 0 by publish time");
+    // Newer publish time, but still inside bucket 0 (FIX_START..+9): rejected.
+    put_pyth(&mut env.svm, px, PYTH_RECEIVER_ID, SOL_FEED, 7_200_000_000, 1_000_000, FIX_START + 9, false);
+    set_time(&mut env.svm, FIX_START + 15);
+    expect_err(observe_pyth(&mut env, px), "ObservationBucketTaken");
+    put_pyth(&mut env.svm, px, PYTH_RECEIVER_ID, SOL_FEED, 7_200_000_000, 1_000_000, FIX_START + 14, false);
+    set_time(&mut env.svm, FIX_START + 16);
+    observe_pyth(&mut env, px).expect("bucket 1");
+}
+
+/// Deterministic PRNG for the randomized LiteSVM scenario.
+struct Rng(u64);
+impl Rng {
+    fn next(&mut self) -> u64 {
+        self.0 = self.0.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407);
+        self.0 >> 33
+    }
+    fn range(&mut self, lo: i64, hi: i64) -> i64 {
+        lo + (self.next() % ((hi - lo + 1) as u64)) as i64
+    }
+}
+
+#[test]
+fn randomized_long_short_and_cash_conservation() {
+    for seed in 1..=4u64 {
+        let mut rng = Rng(seed * 7919);
+        let mut env = setup(cfg(100 + seed));
+        let traders: Vec<Trader> = (0..4).map(|_| new_trader(&mut env, 1_000 * USDC)).collect();
+        let liq = new_trader(&mut env, 5_000 * USDC);
+        let mut owners: Vec<Pubkey> = traders.iter().map(|t| t.pk()).collect();
+        owners.push(liq.pk());
+        let refs: Vec<&Pubkey> = owners.iter().collect();
+
+        // Random two-sided basis book; rejected orders (self-trade etc.) revert atomically.
+        for _ in 0..10 {
+            let t = &traders[rng.range(0, 3) as usize];
+            let side = if rng.range(0, 1) == 0 { Side::Bid } else { Side::Ask };
+            let _ = place(&mut env, t, side, rng.range(-50, 50), rng.range(10, 2_000) as u64);
+            check_invariants(&env, &refs);
+        }
+        let print = rng.range(140, 160) as u64 * USDC;
+        fix_and_publish(&mut env, &[print; 5]);
+        let fills = book_state(&env).fills;
+        assert!(!fills.is_empty(), "seed {seed}: scenario must produce fills");
+        eprintln!("seed {seed}: {} fills", fills.len());
+        for f in &fills {
+            convert(&mut env, f.fill_id, &f.long_owner, &f.short_owner).expect("convert");
+            check_invariants(&env, &refs);
+        }
+        assert_eq!(market_state(&env).phase, Phase::Converted);
+        fund_insurance(&mut env, 500 * USDC).unwrap();
+
+        // Random marks, closes against the house and liquidation attempts.
+        for step in 0..12 {
+            set_time(&mut env.svm, FIX_END + 10 + step);
+            let mark = rng.range(120, 180) as u64 * USDC;
+            set_mark(&mut env, mark).unwrap();
+            let t = &traders[rng.range(0, 3) as usize];
+            let pos = margin_state(&env, &t.pk()).open_position_size.unsigned_abs();
+            if pos > 0 {
+                let _ = close(&mut env, t, rng.range(1, pos as i64) as u64);
+            }
+            for t in &traders {
+                let _ = liquidate(&mut env, &liq, &t.pk());
+            }
+            check_invariants(&env, &refs);
+            let r = solvency(&env, &refs);
+            assert!(r.solvent, "seed {seed} step {step}: {r:?}");
+            if step == 11 { eprintln!("seed {seed}: house {} insurance {}", market_state(&env).house_position_lots, market_state(&env).insurance_fund); }
+            let m = market_state(&env);
+            let net: i64 = m.house_position_lots + owners.iter().map(|o| margin_state(&env, o).open_position_size).sum::<i64>();
+            assert_eq!(net, 0);
+            assert_eq!(m.long_open_interest_lots, m.short_open_interest_lots);
+        }
+    }
 }
