@@ -1,0 +1,22 @@
+skip_local_validator = true
+
+[toolchain]
+
+[features]
+resolution = true
+skip-lint = false
+
+[programs.devnet]
+settlepeg = "DtaDP888LfYUUoGKkR3SCXrDsBecsrU5dfgfEEaJkwnP"
+
+[programs.localnet]
+settlepeg = "DtaDP888LfYUUoGKkR3SCXrDsBecsrU5dfgfEEaJkwnP"
+
+[provider]
+cluster = "localnet"
+wallet = ".keys/devnet-deployer.json"
+
+[scripts]
+test = "cargo test"
+
+[hooks]

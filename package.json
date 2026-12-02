@@ -1,0 +1,18 @@
+{
+  "name": "settlepeg",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "proof:devnet": "tsx scripts/devnet-proof.ts",
+    "proof:local": "RPC_URL=http://127.0.0.1:18899 CLUSTER=localnet tsx scripts/devnet-proof.ts"
+  },
+  "dependencies": {
+    "@solana/spl-token": "^0.4.15",
+    "@solana/web3.js": "^1.99.0"
+  },
+  "devDependencies": {
+    "@types/node": "^26.6.11",
+    "tsx": "^4.23.15",
+    "typescript": "^7.0.2"
+  }
+}

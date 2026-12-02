@@ -1,0 +1,641 @@
+{
+  "cluster": "devnet",
+  "rpc": "https://api.devnet.solana.com",
+  "programId": "DtaDP888LfYUUoGKkR3SCXrDsBecsrU5dfgfEEaJkwnP",
+  "programExplorer": "https://explorer.solana.com/address/DtaDP888LfYUUoGKkR3SCXrDsBecsrU5dfgfEEaJkwnP?cluster=devnet",
+  "marketId": "1796216481",
+  "market": "Cz3tjephyULK4TX9UXRUYfmifZr6yezE3AD1BT5Qyb87",
+  "marketExplorer": "https://explorer.solana.com/address/Cz3tjephyULK4TX9UXRUYfmifZr6yezE3AD1BT5Qyb87?cluster=devnet",
+  "book": "HLqPjAYTzWorSey3MxQQWMKEtvRyEWgWerypPGuypyai",
+  "vault": "BjfzBiWRX2hTao3eB29Togb6M9JitAEXKnnLR9MkLV8g",
+  "collateralMint": "ASBk6Px4hvdngcyNELxy5PiYA21D63dwnRKJsvatv7xd",
+  "oracleAuthority": "F4t3aAGSowXaZnMVLC2zyRcDfALGXM4QcHzj2Jn7Ry7S",
+  "traders": {
+    "alice": {
+      "owner": "HcR6qVHNjEmtR2GTMqWdTo4Lov1kaAff7WQR5A2qEYAy",
+      "margin": "J43iXiGAcJpDqVhY1phRjMGPuZwqBk9CxdFLkyJUeyyS"
+    },
+    "bob": {
+      "owner": "74wnQixnwDmoTHnrAQtdL47AtZDVUkFioEjBCUvCPeBz",
+      "margin": "F2Fm7x3GGgPisp3Wo25TvNtMVdFhXAZEiNbaYBLuxDZn"
+    },
+    "charlie": {
+      "owner": "H48kSqWtB7k7d7LwX9X1K3mSZRG9uZdmFTawiXEKHhXZ",
+      "margin": "EYRcCs3PGSB1Grso1rrwrXMCpxddHjMEScCPFaia5jFm"
+    },
+    "liquidator": {
+      "owner": "26HSpPC9cFaabAKCaURTfv5Mk8GXPyR4oPUdsx3MBBYF",
+      "margin": "5NHvQcKXxXHEw6RMJ8UiP9xYmwfRXh6YjJs7GbpqJNU7"
+    }
+  },
+  "terms": {
+    "tickSizeE6": 10000,
+    "maxBasisTicks": 500,
+    "marginRefPriceE6": 150000000,
+    "initialMarginBps": 1000,
+    "maintenanceMarginBps": 500,
+    "liquidationFeeBps": 100,
+    "fixingStartTs": 1796216555,
+    "fixingEndTs": 1796216595,
+    "minObservations": 5,
+    "maxDeviationBps": 200
+  },
+  "startedAt": "2026-12-02T13:01:21.915Z",
+  "preprintBook": {
+    "market": "Cz3tjephyULK4TX9UXRUYfmifZr6yezE3AD1BT5Qyb87",
+    "nextSeq": 5,
+    "bids": [
+      {
+        "orderId": 5,
+        "owner": "HcR6qVHNjEmtR2GTMqWdTo4Lov1kaAff7WQR5A2qEYAy",
+        "basisTicks": -5,
+        "qty": 200,
+        "remaining": 200,
+        "seq": 4,
+        "ts": 1796216508
+      }
+    ],
+    "asks": [],
+    "fills": [
+      {
+        "fillId": 1,
+        "longOwner": "HcR6qVHNjEmtR2GTMqWdTo4Lov1kaAff7WQR5A2qEYAy",
+        "shortOwner": "74wnQixnwDmoTHnrAQtdL47AtZDVUkFioEjBCUvCPeBz",
+        "qty": 1000,
+        "basisTicks": 10,
+        "makerOrderId": 1,
+        "takerOrderId": 4,
+        "converted": false,
+        "entryPriceE6": 0
+      },
+      {
+        "fillId": 2,
+        "longOwner": "HcR6qVHNjEmtR2GTMqWdTo4Lov1kaAff7WQR5A2qEYAy",
+        "shortOwner": "26HSpPC9cFaabAKCaURTfv5Mk8GXPyR4oPUdsx3MBBYF",
+        "qty": 200,
+        "basisTicks": 10,
+        "makerOrderId": 2,
+        "takerOrderId": 4,
+        "converted": false,
+        "entryPriceE6": 0
+      },
+      {
+        "fillId": 3,
+        "longOwner": "H48kSqWtB7k7d7LwX9X1K3mSZRG9uZdmFTawiXEKHhXZ",
+        "shortOwner": "26HSpPC9cFaabAKCaURTfv5Mk8GXPyR4oPUdsx3MBBYF",
+        "qty": 300,
+        "basisTicks": 10,
+        "makerOrderId": 2,
+        "takerOrderId": 6,
+        "converted": false,
+        "entryPriceE6": 0
+      }
+    ]
+  },
+  "officialPrint": {
+    "officialPrintE6": 150000000,
+    "medianE6": 150025000,
+    "inliers": 5,
+    "rejected": 1,
+    "naiveMeanE6": 175000000,
+    "windowHash": "e4c80bedd1fa7ec4b69edaa11dd6bf8b2284689545aa5dc076f56d37d3b78824",
+    "printSlot": 528673252,
+    "observations": [
+      {
+        "slot": 528673110,
+        "ts": 1796216563,
+        "priceE6": 150000000
+      },
+      {
+        "slot": 528673124,
+        "ts": 1796216566,
+        "priceE6": 150100000
+      },
+      {
+        "slot": 528673141,
+        "ts": 1796216571,
+        "priceE6": 149900000
+      },
+      {
+        "slot": 528673161,
+        "ts": 1796216575,
+        "priceE6": 300000000
+      },
+      {
+        "slot": 528673176,
+        "ts": 1796216579,
+        "priceE6": 150050000
+      },
+      {
+        "slot": 528673192,
+        "ts": 1796216582,
+        "priceE6": 149950000
+      }
+    ]
+  },
+  "finalMarket": {
+    "authority": "F4t3aAGSowXaZnMVLC2zyRcDfALGXM4QcHzj2Jn7Ry7S",
+    "oracleAuthority": "F4t3aAGSowXaZnMVLC2zyRcDfALGXM4QcHzj2Jn7Ry7S",
+    "marketId": 1796216481,
+    "baseSymbol": "SOL",
+    "quoteSymbol": "USD",
+    "collateralMint": "ASBk6Px4hvdngcyNELxy5PiYA21D63dwnRKJsvatv7xd",
+    "collateralDecimals": 6,
+    "vault": "BjfzBiWRX2hTao3eB29Togb6M9JitAEXKnnLR9MkLV8g",
+    "book": "HLqPjAYTzWorSey3MxQQWMKEtvRyEWgWerypPGuypyai",
+    "tickSizeE6": 10000,
+    "maxBasisTicks": 500,
+    "marginRefPriceE6": 150000000,
+    "initialMarginBps": 1000,
+    "maintenanceMarginBps": 500,
+    "liquidationFeeBps": 100,
+    "phase": "Converted",
+    "fixingStartTs": 1796216555,
+    "fixingEndTs": 1796216595,
+    "fixingStartedSlot": 528673088,
+    "minObservations": 5,
+    "maxDeviationBps": 200,
+    "observations": [
+      {
+        "slot": 528673110,
+        "ts": 1796216563,
+        "priceE6": 150000000
+      },
+      {
+        "slot": 528673124,
+        "ts": 1796216566,
+        "priceE6": 150100000
+      },
+      {
+        "slot": 528673141,
+        "ts": 1796216571,
+        "priceE6": 149900000
+      },
+      {
+        "slot": 528673161,
+        "ts": 1796216575,
+        "priceE6": 300000000
+      },
+      {
+        "slot": 528673176,
+        "ts": 1796216579,
+        "priceE6": 150050000
+      },
+      {
+        "slot": 528673192,
+        "ts": 1796216582,
+        "priceE6": 149950000
+      }
+    ],
+    "officialPrintE6": 150000000,
+    "printMedianE6": 150025000,
+    "printSlot": 528673252,
+    "printTs": 1796216597,
+    "printInliers": 5,
+    "printRejected": 1,
+    "windowHash": "e4c80bedd1fa7ec4b69edaa11dd6bf8b2284689545aa5dc076f56d37d3b78824",
+    "postPrintMarkE6": 138000000,
+    "markTs": 1796216611,
+    "nextOrderId": 7,
+    "nextFillId": 4,
+    "totalFills": 3,
+    "convertedFills": 3,
+    "openInterestLots": 1500,
+    "badDebt": 0
+  },
+  "finalBook": {
+    "market": "Cz3tjephyULK4TX9UXRUYfmifZr6yezE3AD1BT5Qyb87",
+    "nextSeq": 5,
+    "bids": [
+      {
+        "orderId": 5,
+        "owner": "HcR6qVHNjEmtR2GTMqWdTo4Lov1kaAff7WQR5A2qEYAy",
+        "basisTicks": -5,
+        "qty": 200,
+        "remaining": 200,
+        "seq": 4,
+        "ts": 1796216508
+      }
+    ],
+    "asks": [],
+    "fills": [
+      {
+        "fillId": 1,
+        "longOwner": "HcR6qVHNjEmtR2GTMqWdTo4Lov1kaAff7WQR5A2qEYAy",
+        "shortOwner": "74wnQixnwDmoTHnrAQtdL47AtZDVUkFioEjBCUvCPeBz",
+        "qty": 1000,
+        "basisTicks": 10,
+        "makerOrderId": 1,
+        "takerOrderId": 4,
+        "converted": true,
+        "entryPriceE6": 150100000
+      },
+      {
+        "fillId": 2,
+        "longOwner": "HcR6qVHNjEmtR2GTMqWdTo4Lov1kaAff7WQR5A2qEYAy",
+        "shortOwner": "26HSpPC9cFaabAKCaURTfv5Mk8GXPyR4oPUdsx3MBBYF",
+        "qty": 200,
+        "basisTicks": 10,
+        "makerOrderId": 2,
+        "takerOrderId": 4,
+        "converted": true,
+        "entryPriceE6": 150100000
+      },
+      {
+        "fillId": 3,
+        "longOwner": "H48kSqWtB7k7d7LwX9X1K3mSZRG9uZdmFTawiXEKHhXZ",
+        "shortOwner": "26HSpPC9cFaabAKCaURTfv5Mk8GXPyR4oPUdsx3MBBYF",
+        "qty": 300,
+        "basisTicks": 10,
+        "makerOrderId": 2,
+        "takerOrderId": 6,
+        "converted": true,
+        "entryPriceE6": 150100000
+      }
+    ]
+  },
+  "finalMargins": {
+    "alice": {
+      "market": "Cz3tjephyULK4TX9UXRUYfmifZr6yezE3AD1BT5Qyb87",
+      "owner": "HcR6qVHNjEmtR2GTMqWdTo4Lov1kaAff7WQR5A2qEYAy",
+      "collateralBalance": 100000000,
+      "reservedMargin": 3100000,
+      "reservedLots": 200,
+      "openPositionSize": 1200,
+      "entryPriceE6": 150100000,
+      "realizedPnl": 0
+    },
+    "bob": {
+      "market": "Cz3tjephyULK4TX9UXRUYfmifZr6yezE3AD1BT5Qyb87",
+      "owner": "74wnQixnwDmoTHnrAQtdL47AtZDVUkFioEjBCUvCPeBz",
+      "collateralBalance": 100000000,
+      "reservedMargin": 0,
+      "reservedLots": 0,
+      "openPositionSize": -1000,
+      "entryPriceE6": 150100000,
+      "realizedPnl": 0
+    },
+    "charlie": {
+      "market": "Cz3tjephyULK4TX9UXRUYfmifZr6yezE3AD1BT5Qyb87",
+      "owner": "H48kSqWtB7k7d7LwX9X1K3mSZRG9uZdmFTawiXEKHhXZ",
+      "collateralBalance": 956000,
+      "reservedMargin": 0,
+      "reservedLots": 0,
+      "openPositionSize": 0,
+      "entryPriceE6": 0,
+      "realizedPnl": -3630000
+    },
+    "liquidator": {
+      "market": "Cz3tjephyULK4TX9UXRUYfmifZr6yezE3AD1BT5Qyb87",
+      "owner": "26HSpPC9cFaabAKCaURTfv5Mk8GXPyR4oPUdsx3MBBYF",
+      "collateralBalance": 104044000,
+      "reservedMargin": 0,
+      "reservedLots": 0,
+      "openPositionSize": -200,
+      "entryPriceE6": 150100000,
+      "realizedPnl": 3630000
+    }
+  },
+  "finishedAt": "2026-12-02T13:03:39.925Z",
+  "steps": [
+    {
+      "step": 1,
+      "phase": "Setup",
+      "label": "Fund throwaway traders (0.03 SOL each)",
+      "signature": "HXdpVKk9hUo5mwL7TezU4oazZLrL6PXMb34mkV3KBSdPyXf5eQAaS1HRrFT4stm9CaZsjyW14jAjkDHdVHvsanB",
+      "explorer": "https://explorer.solana.com/tx/HXdpVKk9hUo5mwL7TezU4oazZLrL6PXMb34mkV3KBSdPyXf5eQAaS1HRrFT4stm9CaZsjyW14jAjkDHdVHvsanB?cluster=devnet",
+      "ok": true,
+      "expectFailure": false,
+      "slot": 528672677
+    },
+    {
+      "step": 2,
+      "phase": "Setup",
+      "label": "initialize_market SOL-USD TAS (fixing window declared up front)",
+      "signature": "46AT5e2Bp4YDdzmgoNgYww8hqwmPQfsKNShmVgF8VXp3mr13Gz43FgxxhpnELsQ6EA7oFZbDcKFNyT2P25YBCavr",
+      "explorer": "https://explorer.solana.com/tx/46AT5e2Bp4YDdzmgoNgYww8hqwmPQfsKNShmVgF8VXp3mr13Gz43FgxxhpnELsQ6EA7oFZbDcKFNyT2P25YBCavr?cluster=devnet",
+      "ok": true,
+      "expectFailure": false,
+      "slot": 528672776,
+      "detail": {
+        "fixingStartTs": 1796216555,
+        "fixingEndTs": 1796216595
+      }
+    },
+    {
+      "step": 3,
+      "phase": "Setup",
+      "label": "alice: open margin account + deposit 100 mock USDC",
+      "signature": "2FwgCTHkKsJT72LokNLy26VhtT7UxmnEbxXgiZMmryzTKAKY2Vxv6HRrqXbimBjiHcbbbrfUe84sEwyw9gnkFnqS",
+      "explorer": "https://explorer.solana.com/tx/2FwgCTHkKsJT72LokNLy26VhtT7UxmnEbxXgiZMmryzTKAKY2Vxv6HRrqXbimBjiHcbbbrfUe84sEwyw9gnkFnqS?cluster=devnet",
+      "ok": true,
+      "expectFailure": false,
+      "slot": 528672788
+    },
+    {
+      "step": 4,
+      "phase": "Setup",
+      "label": "bob: open margin account + deposit 100 mock USDC",
+      "signature": "3iARDPjsZvKV1d5XRVBqCVwUSGs5STzKaVr3PwTJEADJ4arAXAqmJUz39ffk7cU4ub5cVRycVA7YNM7RdtApBSCZ",
+      "explorer": "https://explorer.solana.com/tx/3iARDPjsZvKV1d5XRVBqCVwUSGs5STzKaVr3PwTJEADJ4arAXAqmJUz39ffk7cU4ub5cVRycVA7YNM7RdtApBSCZ?cluster=devnet",
+      "ok": true,
+      "expectFailure": false,
+      "slot": 528672796
+    },
+    {
+      "step": 5,
+      "phase": "Setup",
+      "label": "charlie: open margin account + deposit 5 mock USDC",
+      "signature": "45jLs6rcJVNLRGEGP1D25tW4KeADGyFgu6unpLnmNL75XTQpH8peuKdJrp2L54rYCVNgJ9Qqq41ZtDkiXJTiKgH6",
+      "explorer": "https://explorer.solana.com/tx/45jLs6rcJVNLRGEGP1D25tW4KeADGyFgu6unpLnmNL75XTQpH8peuKdJrp2L54rYCVNgJ9Qqq41ZtDkiXJTiKgH6?cluster=devnet",
+      "ok": true,
+      "expectFailure": false,
+      "slot": 528672808
+    },
+    {
+      "step": 6,
+      "phase": "Setup",
+      "label": "liquidator: open margin account + deposit 100 mock USDC",
+      "signature": "ELtiwPJbhdjh7XdxZMzkCaGFb3v9pWGhDR3jZkZDyXmheDt7Nm9yxKDMniuNquzb1uiztTHjiM2z17AT23h22SJ",
+      "explorer": "https://explorer.solana.com/tx/ELtiwPJbhdjh7XdxZMzkCaGFb3v9pWGhDR3jZkZDyXmheDt7Nm9yxKDMniuNquzb1uiztTHjiM2z17AT23h22SJ?cluster=devnet",
+      "ok": true,
+      "expectFailure": false,
+      "slot": 528672817
+    },
+    {
+      "step": 7,
+      "phase": "Quoting (no print exists)",
+      "label": "bob ASK 1.000 SOL @ +10 ticks (+$0.10 to the future print)",
+      "signature": "376QZUp27oiQsNPbbXVCHUxG86G1BWZ3c9RoDZoSmvcwAZ2MrPzg7mHck1Q1Ecf6ZT52Az1chiJJ31Xz5ooDA4Am",
+      "explorer": "https://explorer.solana.com/tx/376QZUp27oiQsNPbbXVCHUxG86G1BWZ3c9RoDZoSmvcwAZ2MrPzg7mHck1Q1Ecf6ZT52Az1chiJJ31Xz5ooDA4Am?cluster=devnet",
+      "ok": true,
+      "expectFailure": false,
+      "slot": 528672828
+    },
+    {
+      "step": 8,
+      "phase": "Quoting (no print exists)",
+      "label": "liquidator ASK 0.500 SOL @ +10 ticks (same price, later → FIFO #2)",
+      "signature": "3KaPs1dyh4Cg2pfKneAsKUxo1He5RsbAneMGv64jboV1KNqzdwRshRVKdYskbpW1ZeZYogpEkY4U8vaJrF7VEvcU",
+      "explorer": "https://explorer.solana.com/tx/3KaPs1dyh4Cg2pfKneAsKUxo1He5RsbAneMGv64jboV1KNqzdwRshRVKdYskbpW1ZeZYogpEkY4U8vaJrF7VEvcU?cluster=devnet",
+      "ok": true,
+      "expectFailure": false,
+      "slot": 528672840
+    },
+    {
+      "step": 9,
+      "phase": "Quoting (no print exists)",
+      "label": "bob ASK 0.500 SOL @ +20 ticks (worse price)",
+      "signature": "3vKhuJcxp5FCfAcS6dLdU2bM6MTZLFmnCffm5vNd8SzJJrXJebyuLkxFWG11XaNFxnUdUh8osmc12SrfXVp7dSPc",
+      "explorer": "https://explorer.solana.com/tx/3vKhuJcxp5FCfAcS6dLdU2bM6MTZLFmnCffm5vNd8SzJJrXJebyuLkxFWG11XaNFxnUdUh8osmc12SrfXVp7dSPc?cluster=devnet",
+      "ok": true,
+      "expectFailure": false,
+      "slot": 528672851
+    },
+    {
+      "step": 10,
+      "phase": "Quoting (no print exists)",
+      "label": "alice BID 1.200 SOL up to +20 → matches bob first (FIFO), then liquidator; +20 untouched",
+      "signature": "29PNb52ecwVsbLXy3kN6J1oBaVBf8YqYcuk7bbyw2sUrYJuL5sSLJ8SyT8wMSzZZGkENbT4ghKyRHRT9mLVDS1mk",
+      "explorer": "https://explorer.solana.com/tx/29PNb52ecwVsbLXy3kN6J1oBaVBf8YqYcuk7bbyw2sUrYJuL5sSLJ8SyT8wMSzZZGkENbT4ghKyRHRT9mLVDS1mk?cluster=devnet",
+      "ok": true,
+      "expectFailure": false,
+      "slot": 528672863
+    },
+    {
+      "step": 11,
+      "phase": "Quoting (no print exists)",
+      "label": "bob cancels +20 ask (order #3) → reserve released",
+      "signature": "2cebGSDe2jkGC7dc5T1dbNQjJesYoRRu1W2HuFNP7qfTaxYWJ6ErNXYVS5E9Zz4qcXZ5B74WPjh6oonF5pANMSfS",
+      "explorer": "https://explorer.solana.com/tx/2cebGSDe2jkGC7dc5T1dbNQjJesYoRRu1W2HuFNP7qfTaxYWJ6ErNXYVS5E9Zz4qcXZ5B74WPjh6oonF5pANMSfS?cluster=devnet",
+      "ok": true,
+      "expectFailure": false,
+      "slot": 528672872
+    },
+    {
+      "step": 12,
+      "phase": "Quoting (no print exists)",
+      "label": "alice BID 0.200 SOL @ -5 ticks (rests on book)",
+      "signature": "4ciCCrrtxXcPMYhicFgDB6XBwkQEvJ76QSVsb5w13pjo4DBhGD6EtqEwmnQnKiN2psgB6jup6YN1svN2HvdWaTH7",
+      "explorer": "https://explorer.solana.com/tx/4ciCCrrtxXcPMYhicFgDB6XBwkQEvJ76QSVsb5w13pjo4DBhGD6EtqEwmnQnKiN2psgB6jup6YN1svN2HvdWaTH7?cluster=devnet",
+      "ok": true,
+      "expectFailure": false,
+      "slot": 528672882
+    },
+    {
+      "step": 13,
+      "phase": "Quoting (no print exists)",
+      "label": "charlie (thin: 5 USDC) BID 0.300 SOL @ +10 → lifts liquidator's remaining 0.300",
+      "signature": "4WLEMXpYjynQoDiu5XbHnk6oFWAhCyycd5FY2Sh4NFKVc4Tu1vE9bSa4Qwk6TN8AAwAGaawiNp4oh128MyaWP3Dg",
+      "explorer": "https://explorer.solana.com/tx/4WLEMXpYjynQoDiu5XbHnk6oFWAhCyycd5FY2Sh4NFKVc4Tu1vE9bSa4Qwk6TN8AAwAGaawiNp4oh128MyaWP3Dg?cluster=devnet",
+      "ok": true,
+      "expectFailure": false,
+      "slot": 528672894
+    },
+    {
+      "step": 14,
+      "phase": "Fixing",
+      "label": "start_fixing (permissionless, after declared start) → quoting frozen",
+      "signature": "5bTqqg6BSFgAxZoEwC9DNQ3qu6EjwZucDfF4q9wKZnpoGKNMP74wqcXwE2AxwEMkqd5hJpVHdpyHwy3pG9xSqiZR",
+      "explorer": "https://explorer.solana.com/tx/5bTqqg6BSFgAxZoEwC9DNQ3qu6EjwZucDfF4q9wKZnpoGKNMP74wqcXwE2AxwEMkqd5hJpVHdpyHwy3pG9xSqiZR?cluster=devnet",
+      "ok": true,
+      "expectFailure": false,
+      "slot": 528673088
+    },
+    {
+      "step": 15,
+      "phase": "Fixing",
+      "label": "late TAS quote after cutoff is rejected on-chain",
+      "signature": "3cLsjKgG4wFgv8hasM39uvfnTBpnoLHbaesym3xxFWFKnYEBBLsxKDwg2F4RAhbKiaXjmyCDLkEJsHW8Sc92pmYk",
+      "explorer": "https://explorer.solana.com/tx/3cLsjKgG4wFgv8hasM39uvfnTBpnoLHbaesym3xxFWFKnYEBBLsxKDwg2F4RAhbKiaXjmyCDLkEJsHW8Sc92pmYk?cluster=devnet",
+      "ok": false,
+      "expectFailure": true,
+      "error": "WrongPhase",
+      "slot": 528673097
+    },
+    {
+      "step": 16,
+      "phase": "Fixing",
+      "label": "observation #1: $150.00",
+      "signature": "JRqjZv4RL9gwMh4JfmUg7Upio5p8BmenSvurXz8NwJfdeCjRhJm7wkxNRtzkdwnUmXosJqY365pKBpj2vhw6C3T",
+      "explorer": "https://explorer.solana.com/tx/JRqjZv4RL9gwMh4JfmUg7Upio5p8BmenSvurXz8NwJfdeCjRhJm7wkxNRtzkdwnUmXosJqY365pKBpj2vhw6C3T?cluster=devnet",
+      "ok": true,
+      "expectFailure": false,
+      "slot": 528673110,
+      "detail": {
+        "priceE6": 150000000,
+        "spike": false
+      }
+    },
+    {
+      "step": 17,
+      "phase": "Fixing",
+      "label": "observation #2: $150.10",
+      "signature": "5DfjqKBp6EPghovaVnPqD1ikw6JU4UnV5ExHYjqCn8Swvv2mugDRHcEz7nc7riSpMDiLxCm9TWoBbgrwi3Gxbk96",
+      "explorer": "https://explorer.solana.com/tx/5DfjqKBp6EPghovaVnPqD1ikw6JU4UnV5ExHYjqCn8Swvv2mugDRHcEz7nc7riSpMDiLxCm9TWoBbgrwi3Gxbk96?cluster=devnet",
+      "ok": true,
+      "expectFailure": false,
+      "slot": 528673124,
+      "detail": {
+        "priceE6": 150100000,
+        "spike": false
+      }
+    },
+    {
+      "step": 18,
+      "phase": "Fixing",
+      "label": "observation #3: $149.90",
+      "signature": "435QfgSQELiFmBXyi54rMbaa5HYYovsYRfhWe7v8JUCzGRzAoz4TiBercXNtzv1T5bi4Hh74WxWCkfh6ctC8GNrD",
+      "explorer": "https://explorer.solana.com/tx/435QfgSQELiFmBXyi54rMbaa5HYYovsYRfhWe7v8JUCzGRzAoz4TiBercXNtzv1T5bi4Hh74WxWCkfh6ctC8GNrD?cluster=devnet",
+      "ok": true,
+      "expectFailure": false,
+      "slot": 528673141,
+      "detail": {
+        "priceE6": 149900000,
+        "spike": false
+      }
+    },
+    {
+      "step": 19,
+      "phase": "Fixing",
+      "label": "observation #4: $300.00  ← 2× MANIPULATION SPIKE",
+      "signature": "264WrtB59Cjgg2oLbxGSBeJN33CF6sP2E6oHCoH4L92q54fT9kd18bhDQ3kcwQpdj2dWESqgNWMaUkMMnqUUeh3V",
+      "explorer": "https://explorer.solana.com/tx/264WrtB59Cjgg2oLbxGSBeJN33CF6sP2E6oHCoH4L92q54fT9kd18bhDQ3kcwQpdj2dWESqgNWMaUkMMnqUUeh3V?cluster=devnet",
+      "ok": true,
+      "expectFailure": false,
+      "slot": 528673161,
+      "detail": {
+        "priceE6": 300000000,
+        "spike": true
+      }
+    },
+    {
+      "step": 20,
+      "phase": "Fixing",
+      "label": "observation #5: $150.05",
+      "signature": "2hPGECy41g9FgqM3KnVavSttdhZ4GvSbieSCjWYc1KCLu8GsErTRakeFPkkV4RvrwZE5WP2ww1rPkF7aoFgVhzEo",
+      "explorer": "https://explorer.solana.com/tx/2hPGECy41g9FgqM3KnVavSttdhZ4GvSbieSCjWYc1KCLu8GsErTRakeFPkkV4RvrwZE5WP2ww1rPkF7aoFgVhzEo?cluster=devnet",
+      "ok": true,
+      "expectFailure": false,
+      "slot": 528673176,
+      "detail": {
+        "priceE6": 150050000,
+        "spike": false
+      }
+    },
+    {
+      "step": 21,
+      "phase": "Fixing",
+      "label": "observation #6: $149.95",
+      "signature": "5M4feoRrPTuarrfNd8dvBbnGfp5dtXLEGxnJMFKF8Y53RgSNbcxdjbNgkeAkQTwsYHCPYKU9UC13W2vhcY8c2jd1",
+      "explorer": "https://explorer.solana.com/tx/5M4feoRrPTuarrfNd8dvBbnGfp5dtXLEGxnJMFKF8Y53RgSNbcxdjbNgkeAkQTwsYHCPYKU9UC13W2vhcY8c2jd1?cluster=devnet",
+      "ok": true,
+      "expectFailure": false,
+      "slot": 528673192,
+      "detail": {
+        "priceE6": 149950000,
+        "spike": false
+      }
+    },
+    {
+      "step": 22,
+      "phase": "Printed",
+      "label": "publish_official_print (permissionless): median-anchored, outlier-rejected",
+      "signature": "4F61gDmvzcWvFdEnVwHwZ2STmaewuKu352eopuzfKebzFu2VKjHefPVg9s1ehstFAqzQbWQSwak58agVn9yEJqBJ",
+      "explorer": "https://explorer.solana.com/tx/4F61gDmvzcWvFdEnVwHwZ2STmaewuKu352eopuzfKebzFu2VKjHefPVg9s1ehstFAqzQbWQSwak58agVn9yEJqBJ?cluster=devnet",
+      "ok": true,
+      "expectFailure": false,
+      "slot": 528673252
+    },
+    {
+      "step": 23,
+      "phase": "Printed",
+      "label": "second publish (restatement attempt) → rejected on-chain",
+      "signature": "4tUePZtUzi1j7ejFqcYrhzt8KwUPbYTLhBewpyDiH54HZTNHHRcZzQWD2HrLvJr7mbhev1Uw7Mu88CeNQYouojfE",
+      "explorer": "https://explorer.solana.com/tx/4tUePZtUzi1j7ejFqcYrhzt8KwUPbYTLhBewpyDiH54HZTNHHRcZzQWD2HrLvJr7mbhev1Uw7Mu88CeNQYouojfE?cluster=devnet",
+      "ok": false,
+      "expectFailure": true,
+      "error": "PrintAlreadyPublished",
+      "slot": 528673264
+    },
+    {
+      "step": 24,
+      "phase": "Converted",
+      "label": "convert fill #1: $150.00 + 10 ticks = $150.10 entry (1 SOL)",
+      "signature": "3hNniX9spc1ev6fUFGwxBthYioiavnBcAEXFwCztzMyhXzc8uSqni4oMxyKeFveTQ39dVMiq8vPN1RYSfTatiXcg",
+      "explorer": "https://explorer.solana.com/tx/3hNniX9spc1ev6fUFGwxBthYioiavnBcAEXFwCztzMyhXzc8uSqni4oMxyKeFveTQ39dVMiq8vPN1RYSfTatiXcg?cluster=devnet",
+      "ok": true,
+      "expectFailure": false,
+      "slot": 528673277,
+      "detail": {
+        "fillId": 1,
+        "printE6": 150000000,
+        "basisTicks": 10,
+        "entryE6": 150100000
+      }
+    },
+    {
+      "step": 25,
+      "phase": "Converted",
+      "label": "convert fill #2: $150.00 + 10 ticks = $150.10 entry (0.2 SOL)",
+      "signature": "3qqpyFxGqUJEk8SzCKkour1bAh1FzHesGALgbT79QCt1FcaeMrzPoTgGBUPvZMuuKUGpD4PfxMSJQV16VjUt7hT9",
+      "explorer": "https://explorer.solana.com/tx/3qqpyFxGqUJEk8SzCKkour1bAh1FzHesGALgbT79QCt1FcaeMrzPoTgGBUPvZMuuKUGpD4PfxMSJQV16VjUt7hT9?cluster=devnet",
+      "ok": true,
+      "expectFailure": false,
+      "slot": 528673286,
+      "detail": {
+        "fillId": 2,
+        "printE6": 150000000,
+        "basisTicks": 10,
+        "entryE6": 150100000
+      }
+    },
+    {
+      "step": 26,
+      "phase": "Converted",
+      "label": "convert fill #3: $150.00 + 10 ticks = $150.10 entry (0.3 SOL)",
+      "signature": "nZaLP4zP8EnF6FbmMoZwEhjha27ztTAPPWpajy6tTHKmwoG1QKHWJzUuGoARijdqMC7pLP5mfy9txD2vDSLTBhn",
+      "explorer": "https://explorer.solana.com/tx/nZaLP4zP8EnF6FbmMoZwEhjha27ztTAPPWpajy6tTHKmwoG1QKHWJzUuGoARijdqMC7pLP5mfy9txD2vDSLTBhn?cluster=devnet",
+      "ok": true,
+      "expectFailure": false,
+      "slot": 528673296,
+      "detail": {
+        "fillId": 3,
+        "printE6": 150000000,
+        "basisTicks": 10,
+        "entryE6": 150100000
+      }
+    },
+    {
+      "step": 27,
+      "phase": "Risk",
+      "label": "post-print mark → $138.00",
+      "signature": "3ytT6fPFC7Kv8kB7mK4iiBTFYF8KsTjppm1CrRHVfGwVErT8meEc78bWaa3b15itwT9BoLCxFV6XL2WFQRRbnCg3",
+      "explorer": "https://explorer.solana.com/tx/3ytT6fPFC7Kv8kB7mK4iiBTFYF8KsTjppm1CrRHVfGwVErT8meEc78bWaa3b15itwT9BoLCxFV6XL2WFQRRbnCg3?cluster=devnet",
+      "ok": true,
+      "expectFailure": false,
+      "slot": 528673308
+    },
+    {
+      "step": 28,
+      "phase": "Risk",
+      "label": "liquidate alice (healthy) → rejected on-chain",
+      "signature": "5m1BJ3DZZDbpVYxJppPaL8j3SLV1FtfqFpyeA6XiUkWcuvYj4cgpTV6T2Y7E2o6X3PfDCPL8Kx4o78tMTEYK6DSZ",
+      "explorer": "https://explorer.solana.com/tx/5m1BJ3DZZDbpVYxJppPaL8j3SLV1FtfqFpyeA6XiUkWcuvYj4cgpTV6T2Y7E2o6X3PfDCPL8Kx4o78tMTEYK6DSZ?cluster=devnet",
+      "ok": false,
+      "expectFailure": true,
+      "error": "AccountHealthy",
+      "slot": 528673316
+    },
+    {
+      "step": 29,
+      "phase": "Risk",
+      "label": "permissionless liquidation of charlie (equity < maintenance) at mark",
+      "signature": "3DymzdxC8qNPFtLdXLJL5WQDpjbh4THwphifxc1HNxqs66quBthe3nRR928xKzGkgfBPqdz3DxWrDzQBtdHoFQKo",
+      "explorer": "https://explorer.solana.com/tx/3DymzdxC8qNPFtLdXLJL5WQDpjbh4THwphifxc1HNxqs66quBthe3nRR928xKzGkgfBPqdz3DxWrDzQBtdHoFQKo?cluster=devnet",
+      "ok": true,
+      "expectFailure": false,
+      "slot": 528673330
+    }
+  ]
+}

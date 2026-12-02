@@ -1,0 +1,30 @@
+# Build / toolchain
+.anchor
+.DS_Store
+target/
+**/*.rs.bk
+node_modules/
+test-ledger/
+.yarn/
+.surfpool/
+.ledger/
+logs/
+dist/
+app/dist/
+.vercel/
+tsconfig.tsbuildinfo
+app/tsconfig.tsbuildinfo
+
+# Secrets — never commit keypairs or env
+.keys/
+*.keypair.json
+*-keypair.json
+id.json
+.env
+.env.*
+*.pem
+*.key
+
+# Local validator / editor
+.idea/
+.vscode/
