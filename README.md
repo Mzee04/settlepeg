@@ -14,7 +14,7 @@ You trade the *basis*, not the coin. This is **not** “trade at the live oracle
 
 Built for the [Solana Perps and Prediction Markets](https://hackathons.solana.com/hackathons/perps-and-prediction-markets) hackathon (December 2026).
 
-**Live dashboard:** _production URL will be added in a follow-up commit after the Vercel deploy._
+**Live dashboard:** [https://settlepeg.vercel.app](https://settlepeg.vercel.app)
 
 ## Live on Solana devnet
 
