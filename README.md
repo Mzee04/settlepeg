@@ -17,6 +17,7 @@ You trade the *basis*, not the coin. If a valid print cannot exist (too few obse
 Built for the [Solana Perps and Prediction Markets](https://hackathons.solana.com/hackathons/perps-and-prediction-markets) hackathon (December 2026).
 
 - **Live dashboard and wallet terminal:** https://settlepeg.vercel.app
+- **Demo video:** https://youtu.be/Lbset8XmwNg
 - **Program (devnet):** [`DtaDP888LfYUUoGKkR3SCXrDsBecsrU5dfgfEEaJkwnP`](https://explorer.solana.com/address/DtaDP888LfYUUoGKkR3SCXrDsBecsrU5dfgfEEaJkwnP?cluster=devnet)
 
 ## Scope and what this is not
@@ -117,7 +118,7 @@ A Pyth-mode SOL market is open for quoting on devnet, seeded by two makers at ±
 
 ### E. Short-duration demo market
 
-A second Pyth-mode market on the same faucet mint, created with quoting open for about an hour and a **10-minute fixing window at 2026-12-02 17:09–17:19 UTC** (ten 60 s buckets), seeded by makers at ±3/10 ticks. Market: [`EYeuJy88hFtHvRjWvFZF47qe3ah6GEHZvQhRkVmYwoEJ`](https://explorer.solana.com/address/EYeuJy88hFtHvRjWvFZF47qe3ah6GEHZvQhRkVmYwoEJ?cluster=devnet). Because its clock runs in minutes, it is normally finished by the time you read this; anyone can create a fresh one with `MERGE=1 SECTIONS=E npm run proof:devnet` and then crank the full cycle from the terminal.
+A second Pyth-mode market on the same faucet mint, created with quoting open for three hours and a **10-minute fixing window at 2026-12-02 20:59–21:09 UTC (21:59–22:09 WAT, UTC+1)** (ten 60 s buckets), seeded by makers at ±3/10 ticks. Market: [`BYkMgCBsTTZ1JyxcTxwfJK5SbgQtnkscMGzM4C2dUzTH`](https://explorer.solana.com/address/BYkMgCBsTTZ1JyxcTxwfJK5SbgQtnkscMGzM4C2dUzTH?cluster=devnet). Because its clock runs in minutes, it is normally finished by the time you read this; anyone can create a fresh one with `MERGE=1 SECTIONS=E npm run proof:devnet` and then crank the full cycle from the terminal.
 
 ## Try it
 
@@ -164,7 +165,7 @@ anchor build
 cargo test -p settlepeg        # 19 unit + 18 LiteSVM integration tests
 
 # dashboard + faucet
-cd app && npm install && npm test && npm run build   # 12 node tests (faucet policy, client mirrors)
+cd app && npm install && npm test && npm run build   # 13 node tests (faucet policy, client mirrors)
 
 # regenerate the devnet proof (needs a funded deployer at .keys/devnet-deployer.json)
 RPC_URL=https://api.devnet.solana.com CLUSTER=devnet npx tsx scripts/devnet-proof.ts

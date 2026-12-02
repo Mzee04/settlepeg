@@ -1449,29 +1449,29 @@
     }
   },
   "demo": {
-    "marketId": "17962269275",
-    "market": "EYeuJy88hFtHvRjWvFZF47qe3ah6GEHZvQhRkVmYwoEJ",
-    "marketExplorer": "https://explorer.solana.com/address/EYeuJy88hFtHvRjWvFZF47qe3ah6GEHZvQhRkVmYwoEJ?cluster=devnet",
-    "book": "8emNKEmkTQk21c7QPEtMAuJxyy4kGkND4E7h9kAWzJYg",
-    "vault": "FbT4ZPU8HvUsQMW3NZ66SFBEjUMmd7KM99iJrb7g4GuX",
+    "marketId": "17962343415",
+    "market": "BYkMgCBsTTZ1JyxcTxwfJK5SbgQtnkscMGzM4C2dUzTH",
+    "marketExplorer": "https://explorer.solana.com/address/BYkMgCBsTTZ1JyxcTxwfJK5SbgQtnkscMGzM4C2dUzTH?cluster=devnet",
+    "book": "AnWSJaXHC6xr4qpTVDJjv9JTEiKnBKqR1uHHjQB3VbAo",
+    "vault": "6WbujfE4o8uJLeJrVAiJ7oimQijgT5a8xAHG8L1mdpPi",
     "traders": {
       "demo_maker_a": {
-        "owner": "5WRDAQ7npE4KbS6BBxULK6Q6TtgMe5HiRrPr4mshNRoa",
-        "margin": "8D969PBFyixtfmbA1kTcfCGAZVvSUfj8RQwPMvArDxPy"
+        "owner": "N39SLZpe47sDHqNdom6KiAFAmAByc24tmjT7iPTi2KE",
+        "margin": "ES2KagPcCeintFF5sk6Ve7tY64ekymHKw8Bf5wadR8Qe"
       },
       "demo_maker_b": {
-        "owner": "CpWLutJGSwm96Yi2HARgyBDCGvK3Urq7Bzw9atDnb1wj",
-        "margin": "ENzeiKLZW7JgKLs4ndS2Tj8QBHH6BriHa4bYqpLANmxr"
+        "owner": "BK8oRVjdWCqXnvD4VDRPATy1TuPGfMFJ8zSpQtxFPhaF",
+        "margin": "66rYqzt6Cmk1pfvHkexNq1PMGApC1jg9GF5G2r7PgGQG"
       }
     },
     "collateralMint": "9NEXzXEuGXEmiuSwWxUtLjpVNw2LJpecF6wPsmFTg7YR",
     "faucetAuthority": "7ZWF4LjWpbtKiUMinZHTBGtB6tKw5Fs39pdAkdiiCvcq",
     "pythAccount": "7UVimffxr9ow1uXYxsr4LHAcV58mLzhmwaeKvJ1pjLiE",
-    "fixingStartTs": 1796231375,
-    "fixingEndTs": 1796231975,
+    "fixingStartTs": 1796245153,
+    "fixingEndTs": 1796245753,
     "terms": {
       "marketId": {
-        "$big": "17962269275"
+        "$big": "17962343415"
       },
       "baseSymbol": "SOL",
       "quoteSymbol": "USD",
@@ -1490,10 +1490,10 @@
       "liquidationFeeBps": 100,
       "insuranceFeeShareBps": 5000,
       "fixingStartTs": {
-        "$big": "1796231375"
+        "$big": "1796245153"
       },
       "fixingEndTs": {
-        "$big": "1796231975"
+        "$big": "1796245753"
       },
       "minObservations": 5,
       "minObservationIntervalSecs": 20,
@@ -1509,9 +1509,10 @@
       },
       "observationBuckets": 10
     },
-    "createdAt": "2026-12-02T16:09:54.259Z"
+    "createdAt": "2026-12-02T17:59:34.743Z"
   },
-  "finishedAt": "2026-12-02T16:09:54.260Z",
+  "finishedAt": "2026-12-02T17:59:34.744Z",
+  "rerunAt": "2026-12-02T17:59:01.024Z",
   "steps": [
     {
       "step": 1,
@@ -2676,99 +2677,99 @@
       "section": "E",
       "phase": "Setup",
       "label": "fund demo makers",
-      "signature": "3tzgw2Nm7wQLrGTpejNE89bKGFucmeBK87zQ4GUt6z7kEcfXZ2o1Bj92KbEcyhfygTTfDbw9Q4UVT3Xe9ZmzGWGn",
-      "explorer": "https://explorer.solana.com/tx/3tzgw2Nm7wQLrGTpejNE89bKGFucmeBK87zQ4GUt6z7kEcfXZ2o1Bj92KbEcyhfygTTfDbw9Q4UVT3Xe9ZmzGWGn?cluster=devnet",
+      "signature": "5SKbjSHw5fffDGFY54Shcv8dCwHMsoFEyNrsFqjjjguLrg1HZLQbiXQurRjdjpXRiP83VY132KARbYHmjQswEi4v",
+      "explorer": "https://explorer.solana.com/tx/5SKbjSHw5fffDGFY54Shcv8dCwHMsoFEyNrsFqjjjguLrg1HZLQbiXQurRjdjpXRiP83VY132KARbYHmjQswEi4v?cluster=devnet",
       "ok": true,
       "expectFailure": false,
-      "slot": 528719668
+      "slot": 528747043
     },
     {
       "step": 97,
       "section": "E",
       "phase": "Setup",
-      "label": "initialize demo Pyth market · ref $72.00 · fixing 2026-12-02 17:09 UTC (+60 min, 10-min window)",
-      "signature": "3LW1ZReEyFQstkZGy57td86NKQWEcdiYnsp2XmDg4cEjdT72amNF6dbbQc39XWyCWRhiWPP84bgtLZw6WDmgciwf",
-      "explorer": "https://explorer.solana.com/tx/3LW1ZReEyFQstkZGy57td86NKQWEcdiYnsp2XmDg4cEjdT72amNF6dbbQc39XWyCWRhiWPP84bgtLZw6WDmgciwf?cluster=devnet",
+      "label": "initialize demo Pyth market · ref $72.00 · fixing 2026-12-02 20:59 UTC (+180 min, 10-min window)",
+      "signature": "LKeTQgA2S81DLgHksUpoJN6KbYnhNEg3EPrFoDj989b3SZZehNSzCugztpKvj1SHC5UhyE1eaErjfpRb5qfuYKK",
+      "explorer": "https://explorer.solana.com/tx/LKeTQgA2S81DLgHksUpoJN6KbYnhNEg3EPrFoDj989b3SZZehNSzCugztpKvj1SHC5UhyE1eaErjfpRb5qfuYKK?cluster=devnet",
       "ok": true,
       "expectFailure": false,
-      "slot": 528719721
+      "slot": 528747100
     },
     {
       "step": 98,
       "section": "E",
       "phase": "Setup",
       "label": "fund_insurance 1,000 test USDC",
-      "signature": "2Z9VRgC7hfQgRkws7NWBmLKqSgAAQzZbzKC1EKZECqc3uSjQtJvqx314Uvj412t7gk8dLLHfTWtUmwnKpsGnEDPY",
-      "explorer": "https://explorer.solana.com/tx/2Z9VRgC7hfQgRkws7NWBmLKqSgAAQzZbzKC1EKZECqc3uSjQtJvqx314Uvj412t7gk8dLLHfTWtUmwnKpsGnEDPY?cluster=devnet",
+      "signature": "7AWQVaCKcst3nH1Y4HzTLu3qzWcnbRWfXi5XvARbKXj7wL4CVrcNS7Nzn1WGnVZPiHyGfYzmJaUwuBPQ3JmNQmg",
+      "explorer": "https://explorer.solana.com/tx/7AWQVaCKcst3nH1Y4HzTLu3qzWcnbRWfXi5XvARbKXj7wL4CVrcNS7Nzn1WGnVZPiHyGfYzmJaUwuBPQ3JmNQmg?cluster=devnet",
       "ok": true,
       "expectFailure": false,
-      "slot": 528719729
+      "slot": 528747108
     },
     {
       "step": 99,
       "section": "E",
       "phase": "Setup",
       "label": "demo_maker_a: open margin + deposit 1,000 test USDC",
-      "signature": "23oAgis9ucKJV3TTsdqAa5go2kKz8NBmuKDsWykpyiosWW7CWgttVwcV1WBJKBLG9HeiyAWU4UuCQVfyKu2am7tB",
-      "explorer": "https://explorer.solana.com/tx/23oAgis9ucKJV3TTsdqAa5go2kKz8NBmuKDsWykpyiosWW7CWgttVwcV1WBJKBLG9HeiyAWU4UuCQVfyKu2am7tB?cluster=devnet",
+      "signature": "4kdLhb2HtwDgEbh5TY17rdhMps4VoZDeCsDv9v2Qx12d7Dhir6vztxyGr3PMpfTiP51WZWZbQnE3UmiaTmqs5cy",
+      "explorer": "https://explorer.solana.com/tx/4kdLhb2HtwDgEbh5TY17rdhMps4VoZDeCsDv9v2Qx12d7Dhir6vztxyGr3PMpfTiP51WZWZbQnE3UmiaTmqs5cy?cluster=devnet",
       "ok": true,
       "expectFailure": false,
-      "slot": 528719737
+      "slot": 528747119
     },
     {
       "step": 100,
       "section": "E",
       "phase": "Setup",
       "label": "demo_maker_b: open margin + deposit 1,000 test USDC",
-      "signature": "5U4oA1Z9crMa8BU7nm7PoErcWw1VmfQBaSpCLdUna9CcAmzaGs2DwMtBieaxvt8SfdyqjExLkuCcpVJztccNzaPD",
-      "explorer": "https://explorer.solana.com/tx/5U4oA1Z9crMa8BU7nm7PoErcWw1VmfQBaSpCLdUna9CcAmzaGs2DwMtBieaxvt8SfdyqjExLkuCcpVJztccNzaPD?cluster=devnet",
+      "signature": "2tSDdo4v95aFCpVE5tMsj6WqV7hn7hS1jHhtQbP7eMGh1TEMRNYN66gvGzzPS4aUeTgPztNxMXHQYZkZQhgSHNrD",
+      "explorer": "https://explorer.solana.com/tx/2tSDdo4v95aFCpVE5tMsj6WqV7hn7hS1jHhtQbP7eMGh1TEMRNYN66gvGzzPS4aUeTgPztNxMXHQYZkZQhgSHNrD?cluster=devnet",
       "ok": true,
       "expectFailure": false,
-      "slot": 528719749
+      "slot": 528747129
     },
     {
       "step": 101,
       "section": "E",
       "phase": "Quoting",
       "label": "demo_maker_a ASK +3 ticks × 2.0 SOL",
-      "signature": "65rB22A5P69ZZ6SRaQ76wXoAQGdj2gTnQjhe3sJ4z2VCjbGnhXfSeefQvPaZQBsYCphd6Ag6Z4MuU5QVGLPLrs1h",
-      "explorer": "https://explorer.solana.com/tx/65rB22A5P69ZZ6SRaQ76wXoAQGdj2gTnQjhe3sJ4z2VCjbGnhXfSeefQvPaZQBsYCphd6Ag6Z4MuU5QVGLPLrs1h?cluster=devnet",
+      "signature": "3vi7GHTVNdV8GNpP7EB6W3ML9BWBYHSUiVXkZXLDU5HNYPvEYTLQdVSDYy4U5BjfCuv1yDpyvuSpJxBuC2MrvB2",
+      "explorer": "https://explorer.solana.com/tx/3vi7GHTVNdV8GNpP7EB6W3ML9BWBYHSUiVXkZXLDU5HNYPvEYTLQdVSDYy4U5BjfCuv1yDpyvuSpJxBuC2MrvB2?cluster=devnet",
       "ok": true,
       "expectFailure": false,
-      "slot": 528719758
+      "slot": 528747138
     },
     {
       "step": 102,
       "section": "E",
       "phase": "Quoting",
       "label": "demo_maker_a ASK +10 ticks × 2.0 SOL",
-      "signature": "29Sumw8YSJG65ztxkfatSo7gQu4M2QkRP1aBw5XUwU3zTkAmmkyvKmQQdC7yGHUoFXtdJnKb8j6Hg9DQjbxHViP8",
-      "explorer": "https://explorer.solana.com/tx/29Sumw8YSJG65ztxkfatSo7gQu4M2QkRP1aBw5XUwU3zTkAmmkyvKmQQdC7yGHUoFXtdJnKb8j6Hg9DQjbxHViP8?cluster=devnet",
+      "signature": "3CHX61jwJeUp5uupZS7TnvZFXGehA3sc7Cgf4riHnkB6CKcXBGYVNkAFAx5wnxWqtqJjCP4UGefAsTJcESZSfHsw",
+      "explorer": "https://explorer.solana.com/tx/3CHX61jwJeUp5uupZS7TnvZFXGehA3sc7Cgf4riHnkB6CKcXBGYVNkAFAx5wnxWqtqJjCP4UGefAsTJcESZSfHsw?cluster=devnet",
       "ok": true,
       "expectFailure": false,
-      "slot": 528719767
+      "slot": 528747151
     },
     {
       "step": 103,
       "section": "E",
       "phase": "Quoting",
       "label": "demo_maker_b BID -3 ticks × 2.0 SOL",
-      "signature": "65M2nAnqWimVD2bvjmarJ6nMLaVVSQzqabSybUC47QEwixdMgaASp8RHs8BRcedApPfqLYNfDx7gjRjqYmbhaRrm",
-      "explorer": "https://explorer.solana.com/tx/65M2nAnqWimVD2bvjmarJ6nMLaVVSQzqabSybUC47QEwixdMgaASp8RHs8BRcedApPfqLYNfDx7gjRjqYmbhaRrm?cluster=devnet",
+      "signature": "4Y31xVmhpUZbKxZ1JKZayZZgebtYPYddhm5TW3xbAWb8ggiGKd68c6JxJRcmaHZW8kJpsYhPH6sNYddanG8VJdks",
+      "explorer": "https://explorer.solana.com/tx/4Y31xVmhpUZbKxZ1JKZayZZgebtYPYddhm5TW3xbAWb8ggiGKd68c6JxJRcmaHZW8kJpsYhPH6sNYddanG8VJdks?cluster=devnet",
       "ok": true,
       "expectFailure": false,
-      "slot": 528719778
+      "slot": 528747161
     },
     {
       "step": 104,
       "section": "E",
       "phase": "Quoting",
       "label": "demo_maker_b BID -10 ticks × 2.0 SOL",
-      "signature": "QMwGrQS56i5q5GHd2oy3gLqrLvvHRuvKEgbKRM4r4jntwJcUQS7jjJ996yv8d7BmQhJRNVhqQBWeegkE287ara1",
-      "explorer": "https://explorer.solana.com/tx/QMwGrQS56i5q5GHd2oy3gLqrLvvHRuvKEgbKRM4r4jntwJcUQS7jjJ996yv8d7BmQhJRNVhqQBWeegkE287ara1?cluster=devnet",
+      "signature": "26L6AqZri94wCJJTA2spHiAjsZFFcmDEdZdHMcXnxh4NxVQ4RMT3shcLBXEkJESYBfu6pr3PCURnjyMaud75nVqo",
+      "explorer": "https://explorer.solana.com/tx/26L6AqZri94wCJJTA2spHiAjsZFFcmDEdZdHMcXnxh4NxVQ4RMT3shcLBXEkJESYBfu6pr3PCURnjyMaud75nVqo?cluster=devnet",
       "ok": true,
       "expectFailure": false,
-      "slot": 528719788
+      "slot": 528747173
     }
   ]
 }
