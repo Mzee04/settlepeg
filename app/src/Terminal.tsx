@@ -4,9 +4,9 @@ import {
   MAX_ORDER_LOTS, MIN_ORDER_LOTS, ABORT_REASONS, absBig, accountHealth, cancelTasOrderIx, closePositionIx, collateralIx,
   convertFillIx, currentMark, explainError, fmtLots, fmtUsd, marginPerLot, openMarginIx, parseFixed, placeTasOrderIx,
   publishOfficialPrintIx, abortFixingIx, recordPythObservationIx, releaseOrderIx, short, startFixingIx, updateMarkFromPythIx,
-  voidFillIx, marginPda,
+  voidFillIx, marginPda, hasPostPrintMark, houseHealth, observationBucket, bucketTaken,
 } from "./lib/settlepeg";
-import { connection, loadMargins, loadMarket, loadPyth, usePoll, type Net } from "./lib/net";
+import { assertDevnet, connection, loadMargins, loadMarket, loadPyth, usePoll, type Net } from "./lib/net";
 import { useWallet } from "./lib/wallet";
 import type { LiveMarketRef } from "./types";
 
@@ -18,8 +18,30 @@ const explorerTx = (s: string) => `https://explorer.solana.com/tx/${s}?cluster=d
 
 interface Log { kind: "ok" | "err" | "info"; text: string; sig?: string }
 
-export function Terminal({ live, net }: { live: LiveMarketRef; net: Net }) {
+export interface TerminalMarket { key: string; label: string; ref: LiveMarketRef }
+
+const ago = (t: number | null) => (t === null ? "never" : `${Math.max(0, Math.round((Date.now() - t) / 1000))}s ago`);
+
+/** Market selector; the wallet stays connected across markets, everything else is re-mounted. */
+export function Terminal({ markets, net }: { markets: TerminalMarket[]; net: Net }) {
   const w = useWallet();
+  const [sel, setSel] = useState(() => new URLSearchParams(location.search).get("market") ?? markets[0]?.key);
+  const cur = markets.find((x) => x.key === sel) ?? markets[0];
+  if (!cur) return <div className="panel">No live market configured.</div>;
+  return (
+    <>
+      {markets.length > 1 && (
+        <nav className="tabs sub" data-testid="market-select">
+          {markets.map((x) => <button key={x.key} aria-selected={x.key === cur.key} onClick={() => setSel(x.key)} data-testid={`market-${x.key}`}>{x.label}</button>)}
+        </nav>
+      )}
+      {/* key= remounts all per-market state (polls, inputs, log) so nothing leaks across markets */}
+      <TerminalBody key={cur.ref.market} live={cur.ref} net={net} w={w} />
+    </>
+  );
+}
+
+function TerminalBody({ live, net, w }: { live: LiveMarketRef; net: Net; w: ReturnType<typeof useWallet> }) {
   const [log, setLog] = useState<Log[]>([]);
   const [busy, setBusy] = useState(false);
   const [side, setSide] = useState<"Bid" | "Ask">("Bid");
@@ -68,6 +90,7 @@ export function Terminal({ live, net }: { live: LiveMarketRef; net: Net }) {
     if (!w.publicKey) return;
     setBusy(true);
     try {
+      await assertDevnet();
       const conn = connection();
       const tx = new Transaction().add(ComputeBudgetProgram.setComputeUnitLimit({ units: 400_000 }), ...ixs);
       const { blockhash, lastValidBlockHeight } = await conn.getLatestBlockhash("confirmed");
@@ -90,6 +113,7 @@ export function Terminal({ live, net }: { live: LiveMarketRef; net: Net }) {
     if (!me) return;
     setBusy(true);
     try {
+      await assertDevnet();
       const r = await fetch("/api/faucet", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ owner: me }) });
       const j = await r.json();
       if (!r.ok) throw new Error(j.error ?? `faucet ${r.status}`);
@@ -107,6 +131,12 @@ export function Terminal({ live, net }: { live: LiveMarketRef; net: Net }) {
   const nextFill = book && m ? book.fills.find((f) => f.fillId === m.nextFillToConvert) : undefined;
   const pendingFill = book?.fills.find((f) => f.status === "Pending");
   const countdown = m ? Number(m.fixingStartTs) - now : 0;
+  const freshMark = m ? hasPostPrintMark(m) : false;
+  const house = m ? houseHealth(m) : null;
+  // Pyth observations are bucketed by the price's publish time, not wall-clock time.
+  const pythBucket = m && pyth.data ? observationBucket(m, BigInt(pyth.data.publishTime)) : null;
+  const pythBucketFree = m && pythBucket !== null ? !bucketTaken(m, pythBucket) : false;
+  const pythAfterWindow = m && pyth.data ? BigInt(pyth.data.publishTime) > m.fixingEndTs : false;
   const fmtDur = (s: number) => s <= 0 ? "now" : s > 86400 ? `${Math.floor(s / 86400)}d ${Math.floor((s % 86400) / 3600)}h` : `${Math.floor(s / 3600)}h ${Math.floor((s % 3600) / 60)}m ${s % 60}s`;
 
   return (
@@ -114,6 +144,8 @@ export function Terminal({ live, net }: { live: LiveMarketRef; net: Net }) {
       <section className="panel">
         <h2>Live devnet market <span className="tag">Pyth SOL/USD · market {short(live.market, 5)}</span></h2>
         {mv.error && <p className="hint neg">RPC / validation error: {mv.error}</p>}
+        {net.status === "wrong-cluster" && <p className="hint neg">The RPC is not Solana devnet; signing is disabled.</p>}
+        <p className="hint dim" data-testid="last-refresh">Market data refreshed {ago(mv.updatedAt)}{mv.loading && !mv.data ? " · loading…" : ""}</p>
         {m && (
           <div className="kv">
             <span>Phase</span><b className="mono">{m.phase}{m.phase === "Aborted" ? ` (${ABORT_REASONS[m.abortReason]})` : ""}</b>
@@ -121,9 +153,12 @@ export function Terminal({ live, net }: { live: LiveMarketRef; net: Net }) {
             <span>Cutoff in</span><b className="mono">{m.phase === "Quoting" ? fmtDur(countdown) : "—"}</b>
             <span>Pyth SOL/USD</span><b className="mono">{pyth.data ? `$${fmtUsd(pyth.data.priceE6, 4)} ±${fmtUsd(pyth.data.confE6, 4)} · ${Math.max(0, now - pyth.data.publishTime)}s old` : pyth.error ?? "…"}</b>
             <span>Settlement envelope</span><b className="mono">${fmtUsd(m.minSettlementPriceE6)} – ${fmtUsd(m.maxSettlementPriceE6)}</b>
-            <span>Reserve / lot</span><b className="mono">{fmtUsd(mpl, 6)} USDC (worst case: cap + max basis, {m.initialMarginBps / 100}% IM)</b>
+            <span>Reserve / lot</span><b className="mono">{fmtUsd(mpl, 6)} USDC (IM {m.initialMarginBps / 100}% on cap + max basis, plus the full max adverse basis loss)</b>
+            <span>Fixing buckets</span><b className="mono">{m.observations.length} obs · {m.observationBuckets} buckets of {Math.round(Number(m.fixingEndTs - m.fixingStartTs) / Math.max(1, m.observationBuckets))}s · min {m.minObservations}</b>
             <span>Official print</span><b className="mono">{m.officialPrintE6 ? `$${fmtUsd(m.officialPrintE6, 4)} (locked)` : "does not exist yet"}</b>
+            <span>Live mark</span><b className="mono">{freshMark ? `$${fmtUsd(m.postPrintMarkE6, 4)} · ${Math.max(0, now - Number(m.markTs))}s old` : m.officialPrintE6 ? "none yet: crank a post-window Pyth mark before close / liquidation / withdraw" : "—"}</b>
             <span>Insurance / bad debt</span><b className="mono">{fmtUsd(m.insuranceFund)} / {fmtUsd(m.badDebt)}</b>
+            {house && m.housePositionLots !== 0n && <><span>House book</span><b className={`mono ${house.healthy ? "" : "neg"}`}>{fmtLots(m.housePositionLots)} SOL · equity {fmtUsd(house.equity)} vs IM+stress {fmtUsd(house.need)}</b></>}
           </div>
         )}
         <h3>Basis book (ticks of ${m ? fmtUsd(m.tickSizeE6) : "0.01"} around the future print)</h3>
@@ -157,7 +192,7 @@ export function Terminal({ live, net }: { live: LiveMarketRef; net: Net }) {
           <div className="form">
             <div className="kv">
               <span>Wallet</span><b className="mono">{w.name} {short(me!, 5)} <button className="link" onClick={w.disconnect}>disconnect</button></b>
-              <span>Balances</span><b className="mono">{bal.data ? `${(bal.data.sol / 1e9).toFixed(3)} SOL · ${fmtUsd(bal.data.tok)} test USDC` : "…"}</b>
+              <span>Balances</span><b className="mono">{bal.data ? `${(bal.data.sol / 1e9).toFixed(3)} SOL · ${fmtUsd(bal.data.tok)} test USDC` : "…"} <span className="dim">({ago(bal.updatedAt)})</span></b>
               <span>Margin account</span><b className="mono">{acct ? short(marginPda(mk, w.publicKey!).toBase58(), 5) : "not opened"}</b>
               {acct && health && <>
                 <span>Cash / reserved</span><b className="mono">{fmtUsd(acct.collateralBalance)} / {fmtUsd(acct.reservedMargin)} ({fmtLots(acct.reservedLots)} SOL)</b>
@@ -199,21 +234,23 @@ export function Terminal({ live, net }: { live: LiveMarketRef; net: Net }) {
               </tbody></table>
             </>}
             {acct && acct.openPositionSize !== 0n && m?.phase === "Converted" && <>
-              <h3>Reduce-only close vs. house at mark ${fmtUsd(currentMark(m), 4)}</h3>
+              <h3>Reduce-only close vs. house {freshMark ? `at mark $${fmtUsd(currentMark(m), 4)}` : "(needs a fresh post-window mark)"}</h3>
+              {!freshMark && <p className="hint warnline">The official print is historical, not a live mark. Crank “refresh mark from Pyth” (needs a Pyth update published after the window) first.</p>}
+              <p className="hint">The house only takes exposure its insurance-backed equity can margin (IM + {m.maxPrintMoveBps / 100}% stress); otherwise the close is rejected with HouseUndercapitalized.</p>
               <div className="row">
                 <input value={closeSize} placeholder={fmtLots(absBig(acct.openPositionSize))} onChange={(e) => setCloseSize(e.target.value)} size={8} />
-                <button disabled={busy} onClick={() => { const l = parseFixed(closeSize || fmtLots(absBig(acct.openPositionSize)), 3); if (l) run(`close ${fmtLots(l)} SOL`, [closePositionIx(w.publicKey!, mk, l)]); }}>Close</button>
+                <button disabled={busy || !freshMark} onClick={() => { const l = parseFixed(closeSize || fmtLots(absBig(acct.openPositionSize)), 3); if (l) run(`close ${fmtLots(l)} SOL`, [closePositionIx(w.publicKey!, mk, l)]); }}>Close</button>
               </div>
             </>}
             <h3>Permissionless cranks</h3>
             <div className="row wrap">
               {m?.phase === "Quoting" && now >= Number(m.fixingStartTs) && now < Number(m.fixingEndTs) && <button disabled={busy} onClick={() => run("start_fixing", [startFixingIx(w.publicKey!, mk)])}>start_fixing</button>}
-              {m?.phase === "Fixing" && now < Number(m.fixingEndTs) && <button disabled={busy} onClick={() => run("record_pyth_observation", [recordPythObservationIx(w.publicKey!, mk, pythPk)])}>record Pyth observation</button>}
+              {m?.phase === "Fixing" && now < Number(m.fixingEndTs) && <button disabled={busy || !pythBucketFree} title={pythBucketFree ? "" : "the current Pyth update's bucket already has an observation"} onClick={() => run("record_pyth_observation", [recordPythObservationIx(w.publicKey!, mk, pythPk)])}>record Pyth observation{pythBucket !== null ? ` (bucket ${pythBucket}${pythBucketFree ? "" : ", taken"})` : ""}</button>}
               {m?.phase === "Fixing" && now >= Number(m.fixingEndTs) && <button disabled={busy} onClick={() => run("publish_official_print", [publishOfficialPrintIx(w.publicKey!, mk)])}>publish print</button>}
               {m && ["Quoting", "Fixing"].includes(m.phase) && now >= Number(m.fixingEndTs) && <button disabled={busy} onClick={() => run("abort_fixing", [abortFixingIx(w.publicKey!, mk)])}>abort (if no valid print)</button>}
               {m?.phase === "Printed" && nextFill && <button disabled={busy} onClick={() => run(`convert_fill #${nextFill.fillId}`, [convertFillIx(w.publicKey!, mk, nextFill.fillId, new PublicKey(nextFill.longOwner), new PublicKey(nextFill.shortOwner))])}>convert fill #{String(nextFill.fillId)}</button>}
               {m?.phase === "Aborted" && pendingFill && <button disabled={busy} onClick={() => run(`void_fill #${pendingFill.fillId}`, [voidFillIx(w.publicKey!, mk, pendingFill.fillId, new PublicKey(pendingFill.longOwner), new PublicKey(pendingFill.shortOwner))])}>void fill #{String(pendingFill.fillId)}</button>}
-              {m && ["Printed", "Converted"].includes(m.phase) && <button disabled={busy} onClick={() => run("update_mark_from_pyth", [updateMarkFromPythIx(w.publicKey!, mk, pythPk)])}>refresh mark from Pyth</button>}
+              {m && ["Printed", "Converted"].includes(m.phase) && <button disabled={busy || !pythAfterWindow} title={pythAfterWindow ? "" : "waiting for a Pyth update published after the fixing window"} onClick={() => run("update_mark_from_pyth", [updateMarkFromPythIx(w.publicKey!, mk, pythPk)])}>refresh mark from Pyth</button>}
               {m?.phase === "Quoting" && now < Number(m.fixingStartTs) && <span className="dim">No cranks needed while quoting. Fixing opens in {fmtDur(countdown)}.</span>}
             </div>
           </div>

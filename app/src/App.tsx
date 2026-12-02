@@ -48,7 +48,8 @@ export default function App() {
     return m;
   }, [proof]);
   const who = (pk: string) => names[pk] ?? short(pk);
-  const devnet = proof?.cluster === "devnet" && rpcUrl().includes("devnet");
+  // Live reads only from an RPC whose genesis hash is devnet (not a hostname heuristic).
+  const devnet = proof?.cluster === "devnet" && net.genesisOk === true;
   const lc = useSectionView(proof?.sections.lifecycle, devnet && tab === "lifecycle");
   const rpcHost = (() => { try { return new URL(rpcUrl()).host; } catch { return "rpc"; } })();
 
@@ -88,10 +89,14 @@ export default function App() {
       </nav>
 
       {loadErr && <div className="panel error">Could not load proof data: {loadErr}</div>}
+      {net.status === "wrong-cluster" && <div className="panel error">The RPC ({rpcHost}) is not Solana devnet (genesis hash mismatch). Live data is ignored and signing is disabled.</div>}
       {net.status === "offline" && <div className="panel error">Devnet RPC ({rpcHost}) is unreachable; showing recorded snapshots. Append <code>?rpc=https://your-devnet-rpc</code> to use another endpoint.</div>}
 
       {tab === "sim" && <Simulator />}
-      {tab === "live" && (proof?.live ? <Terminal live={proof.live} net={net} /> : <div className="panel">Live market not configured in proof.json.</div>)}
+      {tab === "live" && (proof?.live || proof?.demo ? <Terminal net={net} markets={[
+        ...(proof.demo ? [{ key: "demo", label: `Demo market · fixing ${new Date(proof.demo.fixingStartTs * 1000).toISOString().slice(11, 16)} UTC`, ref: proof.demo }] : []),
+        ...(proof.live ? [{ key: "live", label: `Judge market · fixing ${new Date(proof.live.fixingStartTs * 1000).toISOString().slice(0, 10)}`, ref: proof.live }] : []),
+      ]} /> : <div className="panel">Live market not configured in proof.json.</div>)}
 
       {tab === "lifecycle" && proof?.sections.lifecycle && lc && (
         <>

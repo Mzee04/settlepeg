@@ -104,6 +104,10 @@ export const PROGRAM_ERRORS: Record<number, [string, string]> = {
   6048: ["StaleOracle", "Pyth price is stale"],
   6049: ["OracleConfidenceTooWide", "Pyth confidence interval too wide"],
   6050: ["OracleNotNewer", "Pyth update is not newer than the previous observation"],
+  6051: ["OracleFromFuture", "Pyth publish time is in the future beyond the allowed clock drift"],
+  6052: ["ObservationBucketTaken", "This fixing-window bucket already has an observation"],
+  6053: ["PostPrintMarkRequired", "A fresh post-print oracle mark (after the fixing window) is required; crank the mark first"],
+  6054: ["HouseUndercapitalized", "Insurance-backed house equity cannot cover margin plus stress loss on this exposure"],
 };
 
 /** Pull a readable SettlePeg / Anchor error out of logs or an error string. */
@@ -142,7 +146,8 @@ class W {
 
 class R {
   o = 0;
-  constructor(private d: Uint8Array) {}
+  private d: Uint8Array;
+  constructor(d: Uint8Array) { this.d = d; }
   private dv() { return new DataView(this.d.buffer, this.d.byteOffset, this.d.byteLength); }
   private need(n: number) { if (this.o + n > this.d.length) throw new Error("account data too short"); }
   skip(n: number) { this.need(n); this.o += n; return this; }
@@ -209,6 +214,8 @@ export interface MarketParams {
   maxConfBps: number;
   maxMarkAgeSecs: number;
   maxHouseExposureLots: bigint;
+  /** Equal, predetermined fixing-window buckets; at most one observation per bucket. */
+  observationBuckets: number;
 }
 
 const sym8 = (s: string) => { const b = new Uint8Array(8); b.set(enc.encode(s).slice(0, 8)); return b; };
@@ -222,7 +229,7 @@ export function initializeMarketIx(authority: PublicKey, mint: PublicKey, p: Mar
     .i64(p.fixingStartTs).i64(p.fixingEndTs).u8(p.minObservations).u32(p.minObservationIntervalSecs)
     .u16(p.maxDeviationBps).u8(ORACLE_MODES.indexOf(p.oracleMode)).pk(p.oracleAuthority)
     .bytes(hexToBytes(p.pythFeedId)).u32(p.maxOracleAgeSecs).u16(p.maxConfBps).u32(p.maxMarkAgeSecs)
-    .u64(p.maxHouseExposureLots).done();
+    .u64(p.maxHouseExposureLots).u8(p.observationBuckets).done();
   return ix([
     m(authority, true, true), m(market, false, true), m(bookPda(market), false, true),
     m(mint, false, false), m(vaultPda(market), false, true),
@@ -317,6 +324,7 @@ export interface MarketState {
   longOpenInterestLots: bigint; shortOpenInterestLots: bigint;
   housePositionLots: bigint; houseEntryPriceE6: bigint; maxHouseExposureLots: bigint;
   insuranceFund: bigint; badDebt: bigint; totalCash: bigint; sumSizeEntry: bigint; totalDeposited: bigint; totalWithdrawn: bigint;
+  observationBuckets: number; observationBucketMask: number;
 }
 export interface TasOrder { orderId: bigint; owner: string; basisTicks: bigint; qty: bigint; remaining: bigint; seq: bigint; ts: bigint }
 export interface MatchedFill { fillId: bigint; longOwner: string; shortOwner: string; qty: bigint; basisTicks: bigint; makerOrderId: bigint; takerOrderId: bigint; status: FillStatusName; entryPriceE6: bigint }
@@ -359,6 +367,7 @@ export function decodeMarket(d: Uint8Array): MarketState {
   s.housePositionLots = r.i64(); s.houseEntryPriceE6 = r.u64(); s.maxHouseExposureLots = r.u64();
   s.insuranceFund = r.u64(); s.badDebt = r.u64(); s.totalCash = r.i64(); s.sumSizeEntry = r.i128();
   s.totalDeposited = r.u64(); s.totalWithdrawn = r.u64();
+  s.observationBuckets = r.u8(); s.observationBucketMask = r.u32();
   return s as MarketState;
 }
 
@@ -401,9 +410,29 @@ const floorDiv = (a: bigint, b: bigint) => { const q = a / b; return (a % b !== 
 const ceilDiv = (a: bigint, b: bigint) => -floorDiv(-a, b);
 export const absBig = (v: bigint) => (v < 0n ? -v : v);
 
+/** Pre-print reserve per lot: IM on (cap + max basis) PLUS the full worst-case adverse basis
+ *  loss, so equity >= IM right after conversion at any publishable print (mirrors math.rs). */
 export function marginPerLot(mk: Pick<MarketState, "maxSettlementPriceE6" | "maxBasisTicks" | "tickSizeE6" | "initialMarginBps">) {
-  const worst = mk.maxSettlementPriceE6 + absBig(mk.maxBasisTicks) * mk.tickSizeE6;
-  return ceilDiv(worst * BigInt(mk.initialMarginBps), BPS * LOTS_PER_BASE);
+  const basisPx = absBig(mk.maxBasisTicks) * mk.tickSizeE6;
+  const worst = mk.maxSettlementPriceE6 + basisPx;
+  return ceilDiv(worst * BigInt(mk.initialMarginBps) + basisPx * BPS, BPS * LOTS_PER_BASE);
+}
+/** True once an independent oracle mark taken strictly after the fixing window exists. */
+export const hasPostPrintMark = (mk: MarketState) => mk.postPrintMarkE6 > 0n && mk.markTs > mk.fixingEndTs;
+/** Deterministic bucket of a timestamp inside the fixing window (mirrors math.rs). */
+export function observationBucket(mk: Pick<MarketState, "fixingStartTs" | "fixingEndTs" | "observationBuckets">, t: bigint): number | null {
+  const { fixingStartTs: s, fixingEndTs: e, observationBuckets: n } = mk;
+  if (n === 0 || e <= s || t < s || t >= e) return null;
+  const i = Number(((t - s) * BigInt(n)) / (e - s));
+  return i < n ? i : null;
+}
+export const bucketTaken = (mk: MarketState, i: number) => ((mk.observationBucketMask >>> i) & 1) === 1;
+/** House equity (insurance + house uPnL) vs IM + stress (max print move) on house exposure. */
+export function houseHealth(mk: MarketState) {
+  const mark = currentMark(mk);
+  const equity = BigInt(mk.insuranceFund) + unrealizedPnl(mk.housePositionLots, mk.houseEntryPriceE6, mark);
+  const need = positionRequirement(mk.housePositionLots, mark, mk.initialMarginBps) + positionRequirement(mk.housePositionLots, mark, mk.maxPrintMoveBps);
+  return { equity, need, healthy: mk.housePositionLots === 0n || equity >= need };
 }
 export const unrealizedPnl = (size: bigint, entry: bigint, mark: bigint) => (size === 0n ? 0n : floorDiv(size * (mark - entry), LOTS_PER_BASE));
 export const positionRequirement = (size: bigint, mark: bigint, bps: number) => ceilDiv(absBig(size) * mark * BigInt(bps), LOTS_PER_BASE * BPS);

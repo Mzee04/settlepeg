@@ -9,6 +9,8 @@ interface Injected {
   disconnect(): Promise<void>;
   signTransaction(tx: Transaction): Promise<Transaction>;
   on?(ev: string, cb: (...a: unknown[]) => void): void;
+  off?(ev: string, cb: (...a: unknown[]) => void): void;
+  removeListener?(ev: string, cb: (...a: unknown[]) => void): void;
 }
 type Win = Window & { phantom?: { solana?: Injected }; solflare?: Injected; backpack?: Injected; solana?: Injected };
 
@@ -48,11 +50,20 @@ export function useWallet() {
 
   useEffect(() => {
     if (!provider?.on) return;
-    provider.on("accountChanged", (pk: unknown) => {
+    const onAccount = (pk: unknown) => {
       if (pk && typeof (pk as { toBytes?: unknown }).toBytes === "function") setPk(new PublicKey((pk as { toBytes(): Uint8Array }).toBytes()));
       else { setPk(null); setProvider(null); }
-    });
-    provider.on("disconnect", () => { setPk(null); setProvider(null); });
+    };
+    const onDisconnect = () => { setPk(null); setProvider(null); };
+    provider.on("accountChanged", onAccount);
+    provider.on("disconnect", onDisconnect);
+    // Remove exactly these listeners when the provider changes or the component unmounts,
+    // so reconnecting never stacks duplicate handlers on the injected wallet.
+    return () => {
+      const off = (provider.off ?? provider.removeListener)?.bind(provider);
+      off?.("accountChanged", onAccount);
+      off?.("disconnect", onDisconnect);
+    };
   }, [provider]);
 
   const signTransaction = useCallback(async (tx: Transaction) => {

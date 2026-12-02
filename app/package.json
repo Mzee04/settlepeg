@@ -6,7 +6,8 @@
   "scripts": {
     "dev": "vite",
     "build": "tsc -b && vite build",
-    "preview": "vite preview --port 4291 --strictPort"
+    "preview": "vite preview --port 4291 --strictPort",
+    "test": "node --experimental-strip-types --test test/faucet-policy.test.ts test/mirror.test.ts"
   },
   "dependencies": {
     "@solana/web3.js": "^1.99.0",

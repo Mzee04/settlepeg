@@ -40,7 +40,7 @@ jobs:
         run: cargo test -p settlepeg
 
   app:
-    name: Dashboard typecheck + build
+    name: Dashboard tests + typecheck + build
     runs-on: ubuntu-latest
     defaults:
       run:
@@ -51,4 +51,6 @@ jobs:
         with:
           node-version: 22
       - run: npm install
+      - name: Faucet policy + client mirror tests
+        run: npm test
       - run: npm run build

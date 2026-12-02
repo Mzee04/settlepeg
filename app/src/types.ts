@@ -26,5 +26,7 @@ export interface Proof {
   oracleAuthority: string; startedAt: string; finishedAt?: string;
   sections: { lifecycle?: LifecycleSection; abort?: AbortSection; pyth?: PythSection };
   live?: LiveMarketRef;
+  /** Short-duration demo market (minutes, not days) so judges can watch a full cycle. */
+  demo?: LiveMarketRef;
   steps: ProofStep[];
 }
