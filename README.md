@@ -28,7 +28,7 @@ To be explicit about what is and isn't covered:
   - `Authority`: a single signer posts observations. This is a **trusted** oracle; the median filter limits damage from single bad points, but a malicious authority can still steer the print within the declared envelope.
   - `Pyth`: anyone may crank a fully verified Pyth `PriceUpdateV2` account (owner, discriminator, `Full` verification level, feed id, staleness, confidence and strictly newer publish time are all checked on-chain). Trust then reduces to Pyth plus the Wormhole guardian set. Devnet Pyth sponsored feeds update only about every 30 s, so fixing windows must be several minutes long.
 - **Collateral.** Any SPL mint with **6 decimals**. Devnet demos use a mock USDC mint plus a faucet; there is no real USDC.
-- **Perp scope.** One fixing per market. After conversion, positions are **isolated margin**, marked by the authority or by Pyth (marks expire after `max_mark_age_secs`). There is **no continuous post-print order book and no funding rate**. Exits are reduce-only closes against an **insurance-backed house counterparty** capped at `max_house_exposure_lots`, or a permissionless liquidation. Losses beyond a trader's collateral are paid from the insurance fund; anything left over is recorded as `bad_debt`, which pauses withdrawals until `fund_insurance` recapitalises the market.
+- **Perp scope.** One fixing per market. After conversion, positions are **isolated margin**, marked by an independent oracle mark taken **after** the fixing window (authority or Pyth; marks expire after `max_mark_age_secs`). There is **no continuous post-print order book and no funding rate**. Exits are reduce-only closes against an **insurance-backed house counterparty**, which only takes exposure its insurance-backed equity can margin, or a permissionless liquidation. Losses beyond a trader's collateral are paid from the insurance fund; anything left over is recorded as `bad_debt`, which pauses withdrawals until `fund_insurance` recapitalises the market.
 - **Capacity.** Each market holds at most 16 resting orders per side, 32 fills and 32 observations (fixed-size accounts), and order size is bounded to `[10, 1_000_000]` lots (1 lot = 0.001 base).
 
 ## Safety design
@@ -36,76 +36,102 @@ To be explicit about what is and isn't covered:
 | Mechanism | What it guarantees |
 |---|---|
 | Settlement envelope | Each market declares a `[ref·(1−m), ref·(1+m)]` band up front; a print outside it is rejected, and the market aborts instead. |
-| Worst-case reserve | Orders reserve `ceil((max_settlement + max_basis·tick) · IM)` per lot, so every fill is fully collateralised for any print the market can publish. |
+| Worst-case reserve | Orders reserve `ceil(((cap + max_basis·tick)·IM + max_basis·tick) / lots)` per lot: initial margin on the worst-case notional **plus the full worst-case adverse basis loss**, so equity ≥ initial margin right after conversion at any publishable print and any basis (property-tested over the whole envelope). |
 | Median-anchored fixing | Observations further than `max_deviation_bps` from the median are discarded; a minimum count of inliers and a minimum spacing between observations are required. |
+| Predetermined fixing buckets | The window is split into `observation_buckets` equal buckets declared at creation; at most one observation per bucket (Pyth updates are bucketed by publish time). A cranker cannot cluster observations in a favourable few seconds or fill the buffer early. |
+| Oracle time sanity | Pyth updates must be fully verified, fresh, tight, strictly newer, and not dated more than 10 s in the future (`OracleFromFuture`). |
+| Live mark ≠ print | `publish_official_print` never stamps a mark. Liquidation, closes and withdrawals with an open position require an independent mark taken **after** `fixing_end_ts` (`PostPrintMarkRequired`). |
+| Liquidation only when fully converted | `liquidate_position` is allowed only in `Converted`, never while conversions are pending. |
+| House margin | `close_position` lets the house take on exposure only if `insurance + house uPnL ≥ IM + stress loss (max_print_move)` on the resulting house position (`HouseUndercapitalized`); risk-reducing trades are always allowed. |
 | Publish once | `PrintAlreadyPublished`: the print can never be restated. |
 | Sequential conversion | Fills convert strictly in id order (`OutOfOrderConversion`); withdrawals are frozen until conversion finishes. |
 | Abort / void | `abort_fixing` is permissionless only when no valid print can exist; `void_fill` and `release_order` then return every reserve. |
 | Insurance and bad debt | Liquidation fees are split with insurance, shortfalls are paid by insurance first and then booked as `bad_debt`, and withdrawals pause while bad debt is outstanding. |
-| Accounting invariants | All balance math uses checked arithmetic. After every state change the program asserts `long OI == short OI` and `(vault + bad_debt) ≥ total_cash + insurance − Σ size·entry` (with conservative rounding: unrealised PnL rounds down, average entry rounds against the trader). |
+| Accounting conservation (on-chain) | All balance math uses checked arithmetic. After every state change the program asserts `long OI == short OI` and `accounting_invariant_holds`: `(vault + bad_debt) ≥ total_cash + insurance − Σ size·entry` (unrealised PnL rounds down, average entry rounds against the trader). This is a **conservation** check, not solvency: bad debt sits on the asset side. |
+| Solvency (monitoring) | `protocol_is_actually_solvent` answers the economic question at a mark: vault ≥ every positive trader equity + insurance equity, with no hidden negative-equity accounts and bad debt **not** counted as an asset. `house_margin_healthy` checks the house book. Both are exercised in unit, LiteSVM and randomized tests. |
 | Phase guards | `start_fixing` only before `fixing_end_ts`; orders can be cancelled only while quoting (before the cutoff) or after an abort, and post-print leftovers are released permissionlessly. |
 
 ## Live devnet proof
 
-[`docs/devnet-proof.json`](docs/devnet-proof.json) records **86 transactions** in four sections (72 succeeded, 14 were rejected on purpose by the program). The dashboard reads the same file and re-fetches each market's live state from devnet.
+[`docs/devnet-proof.json`](docs/devnet-proof.json) records **104 transactions** in five sections (83 succeeded, 21 were rejected on purpose by the program). The dashboard reads the same file and re-fetches each market's live state from devnet.
 
-### A. Full lifecycle with a spike-resistant print ([market](https://explorer.solana.com/address/8JWozVKLjBpL3U1xXDLcGnakJ5Cg9YMMdMbbytAuqdB?cluster=devnet))
+### A. Full lifecycle with a spike-resistant print ([market](https://explorer.solana.com/address/HHtB2WBfNsTRwriW6aoVNd2n2E5Y44b2yK1fv9DL68Eq?cluster=devnet))
 
 The official print was **$150.00**: median $150.03, 5 inliers, 1 rejected spike. A naive mean would have printed $175.00.
 
 | Step | What | Transaction |
 |---|---|---|
-| 2 | initialize_market SOL-USD TAS · envelope $120–$180 · fixing window declared up front | [`3Dq41q26…pYFc`](https://explorer.solana.com/tx/3Dq41q26GFc8NsmZX28RZdQcxUijePJ8gAaUJKSqcMGk5Uxovu42MQiCGaD9ts4gy41Jgh24WSR9qn9pxn4PpYFc?cluster=devnet) |
-| 14 | carol BID +15 × 1.5 SOL → fills alice 1.0 (FIFO #1) + bob 0.5 (FIFO #2) at +10 | [`4erHgLXJ…dA4i`](https://explorer.solana.com/tx/4erHgLXJvzeZQhHJJrRdHHNCJ83P8EzSDsbxG8KfHfmK5wZqY51W2nb3xwfLV78tMo7DxjGAAPgEkWbb9KiLdA4i?cluster=devnet) |
-| 9 | alice BID +15 × 0.1 crosses her own ask → `SelfTrade` | [`GDWyZLfp…aZwv`](https://explorer.solana.com/tx/GDWyZLfpjLcspr3pzkmDvhmUxDoxKxbVpvWizFcfQBbSt8TQE3RsrD483UvbdCoXmrXeo2DQB9bvr4KoPbLaZwv?cluster=devnet) |
-| 13 | carol BID 5 lots (dust, below 10-lot minimum) → `OrderTooSmall` | [`4Fw7JW7a…GJGw`](https://explorer.solana.com/tx/4Fw7JW7awpcVuTu2R8UQCkLJRojVh78X3f6Me5GB6gvJu9YkV2RiPC4jyAhJjNHXcYvLByFcaJ7GwCPnvFSrGJGw?cluster=devnet) |
-| 22 | observation 3: $300.00  ← 2× single-slot spike | [`RELyXwNW…dY9m`](https://explorer.solana.com/tx/RELyXwNWcZrmdGLLjC3TswUU2on2jXMKCPCaUicp1EqxuzvaZnZCtYyKKFHh2CE717s8cfoaBsrbzuHfeALdY9m?cluster=devnet) |
-| 27 | publish_official_print (permissionless, deterministic) | [`4RkJt9ZH…VZb9`](https://explorer.solana.com/tx/4RkJt9ZHYcQYXTGSfGTCCmAC3f9bp75PLd2FcVEeYzhpjJzd3uHuUAfrqyYNqE1eiy8RRW9m5kCFXQtvy9j4VZb9?cluster=devnet) |
-| 28 | restatement attempt: publish again → `PrintAlreadyPublished` | [`352GUdkz…Pzba`](https://explorer.solana.com/tx/352GUdkzmZmsxH5cGTSekNbGm7BCefo288azBJ5qSRKjqKKv1h7czpdSUwcpqfms614vYU9txbscNb9V4QcTPzba?cluster=devnet) |
-| 29 | convert fill #2 before #1 → `OutOfOrderConversion` | [`2bAhK6La…88Vu`](https://explorer.solana.com/tx/2bAhK6LaCkyLnrLq6aZSaeLepqnV4C9Bmcw24oKWvE37Eaiu4Xue726S1g3uu1jzmfHsVT6eiHmQ8m7LCUX788Vu?cluster=devnet) |
-| 31 | convert_fill #1: 1.000 SOL @ print +10 ticks | [`3ikX1G8B…rE3U`](https://explorer.solana.com/tx/3ikX1G8BJubng2WyCBsDSKLeBRtkiKzEKcCuATDyk87CdwicCj8GqDY47H9Dfay8wqHKR46of1p1iA2jGU23rE3U?cluster=devnet) |
-| 34 | release_order: return reserve of bob's unfilled order #2 (permissionless) | [`5CG9woaW…ANLn`](https://explorer.solana.com/tx/5CG9woaWM4Tr84ufb5i83QHHepvfvGEYiaeq7F8HMwaeFiqFuX29azKM5dC7yQQNJbgkmV8g3Wp1oequ7Pd4ANLn?cluster=devnet) |
-| 37 | liquidate healthy alice → `AccountHealthy` | [`5pktRZpx…KFiB`](https://explorer.solana.com/tx/5pktRZpxrGMBbWg7rqstaHcGo3sS6ntADodjPSXtEyFnqjgjQJYkwMG6z4kupU8EQXY32i8nEhv2iQK3iA1LKFiB?cluster=devnet) |
-| 39 | permissionless liquidation of charlie (shortfall covered by insurance) | [`2f4P2cwZ…Jg3z`](https://explorer.solana.com/tx/2f4P2cwZ6U7uV1iYAwUXWfBFjSMs2NwydYtParN8sQGWNkR75jBpJVS89w6r2R36zXNsNCrGX5ipFVwcjLAnJg3z?cluster=devnet) |
-| 40 | carol reduce-only close 0.5 SOL vs the house at mark | [`61HQz2SM…k7oa`](https://explorer.solana.com/tx/61HQz2SMcKtyA11efm2gxt28z8cSD6YQ4kDXCbkbWhMQLMZDLycRBN7fcZ38o2wmWfCSnPAtRywixYey5kZtk7oa?cluster=devnet) |
-| 42 | bob withdraws everything: 117.68 USDC | [`4bEDoPC6…GtT1`](https://explorer.solana.com/tx/4bEDoPC6xpiPLBBNNLXbpyCAPbXAj987Q9UzuTX1X9Xcw46BU1bbYkWCZ91DzVCJLRbX8VhSXUZujnFpTpKjGtT1?cluster=devnet) |
+| 2 | initialize_market SOL-USD TAS · envelope $120–$180 · fixing window declared up front | [`2X3HVghs…vRCH`](https://explorer.solana.com/tx/2X3HVghspLN2cXMpda5JHkP6Ft8mQK2bWGBXxTe4aHpy2QSh1PdgiPVkaKaidFndeEEKjuy7NhzTq4z9bi6gvRCH?cluster=devnet) |
+| 14 | carol BID +15 × 1.5 SOL → fills alice 1.0 (FIFO #1) + bob 0.5 (FIFO #2) at +10 | [`2YgrJW5A…Xjss`](https://explorer.solana.com/tx/2YgrJW5AGMH9xDmSgpkr6SANB62VMhGTnH5uXPWfBqNHbd9uKQbPSAKB4vSV6TYNnKNbiMKH6nHXKqFgoyw4Xjss?cluster=devnet) |
+| 9 | alice BID +15 × 0.1 crosses her own ask → `SelfTrade` | [`59kT6Kup…Y56m`](https://explorer.solana.com/tx/59kT6KupeoAFEvWMtvRhUAaYgTDtFQSaWdAVU8s96QBZgeP5tvDg3y1PcgGs6yLXq3t8evh1XQyY5ZvYZWVAY56m?cluster=devnet) |
+| 13 | carol BID 5 lots (dust, below 10-lot minimum) → `OrderTooSmall` | [`24TP4JJz…zS89`](https://explorer.solana.com/tx/24TP4JJzuSMFV5ZKSgro8WFde8QhyCc7TFAZdJ5T57ePF9JB3m67RepUFwxHGCaCxHb2vUsVTHYUvYtKsMD9zS89?cluster=devnet) |
+| 23 | observation 3: $300.00  ← 2× single-slot spike | [`veCJJAGG…CT8c`](https://explorer.solana.com/tx/veCJJAGGNu3QrBj9xrVmVH6sWFe4LktxAqjw4M8zgUtzY9wf9KhEGSfAtBjUXEUXHRwzxEfn9KKLEVcEJ3GCT8c?cluster=devnet) |
+| 21 | second observation in the same predetermined bucket → `ObservationBucketTaken` | [`2BHP3n7N…e23F`](https://explorer.solana.com/tx/2BHP3n7NH17Cd8WtKJvBPjkeNWyUzbzJgHzapgkuvb8t6qvwZ3wRymuZcxEEPoHL3T2rcN83ac7NZscLei4Ze23F?cluster=devnet) |
+| 28 | publish_official_print (permissionless, deterministic) | [`64xp38vZ…bXvv`](https://explorer.solana.com/tx/64xp38vZfweigQQ9Mpob4u9m8fUUrHZXEKtp1kWSr9BeuRXPTs92htqFM59CVeq1vSYJRibuwMyWGLTEpW8cbXvv?cluster=devnet) |
+| 29 | restatement attempt: publish again → `PrintAlreadyPublished` | [`424F35k8…VGjc`](https://explorer.solana.com/tx/424F35k8n6Pug6kL5KVXntWst9wuYnW6ygW8iBUaFFEFUnioNTUSkKCUUFjU7fyds9Tmp7dyuepoYRYcAXPKVGjc?cluster=devnet) |
+| 30 | convert fill #2 before #1 → `OutOfOrderConversion` | [`ZJY2bkkM…qeiU`](https://explorer.solana.com/tx/ZJY2bkkMJEE26bNUFR8EUTBf5GaJjkT6qfAv1uDbVKfr5FMiyS1ctqBVk1zqEUVPxCcqFk6CEMFx192BHbCqeiU?cluster=devnet) |
+| 32 | convert_fill #1: 1.000 SOL @ print +10 ticks | [`5s5k57bZ…HGGR`](https://explorer.solana.com/tx/5s5k57bZBYM8dtQP2LwqJYVihMqBogSQqTHmLvUSA2Y9NquGMKUprFpfmSWRDR8xtbHKzuSSBmZ4ao2eArziHGGR?cluster=devnet) |
+| 33 | liquidate charlie while conversions are still pending (phase Printed) → `WrongPhase` | [`3JKBtJjW…HaSS`](https://explorer.solana.com/tx/3JKBtJjWwLvxUXoh66SqStFW7pM8mHhofbjD8MiLLQnPWLjz9WAqc1AjEhLgz9FFLiJhsTccqDvjAVKw4D7FHaSS?cluster=devnet) |
+| 36 | release_order: return reserve of bob's unfilled order #2 (permissionless) | [`3isBXp8E…BYe2`](https://explorer.solana.com/tx/3isBXp8EHag1whs2kQ3cApcuTDLAokXZUFvdTVnecK7ToNiGQjXs4NLqRwDuNiHZ6CMSWq6wwxqzqRCrV2fmBYe2?cluster=devnet) |
+| 37 | liquidate before any post-print mark (print is historical) → `PostPrintMarkRequired` | [`2uxGubJ1…PfvP`](https://explorer.solana.com/tx/2uxGubJ18WXsjXQ42EVUSoWm9SPbVQ4msAYwhUYRckrEDueRNwVntBazw4P1KwdnKGUBuFfbgcitTpBPzzsbPfvP?cluster=devnet) |
+| 38 | carol close before any post-print mark → `PostPrintMarkRequired` | [`36KsxR4F…LLqV`](https://explorer.solana.com/tx/36KsxR4FJp6EcehF1Yc2nWs4pr6bMpGeHZHMqwfvj9UPp3mztKAWLCKMGyNKcKHYigy5WS1TzoDpkcyGb7UqLLqV?cluster=devnet) |
+| 41 | independent post-window mark → $125.00 | [`2kxFdP58…3mZR`](https://explorer.solana.com/tx/2kxFdP58xj4Hwp26Ec8iUYVMyNFLx82etqu3Ht9XFR6PPxGKUFeNW2ViEwpYT2jJyzMApAuKmr2NoWKQ8XRt3mZR?cluster=devnet) |
+| 42 | liquidate healthy alice → `AccountHealthy` | [`5FXX8mD1…o3ko`](https://explorer.solana.com/tx/5FXX8mD1KJytcuuEnAQcKffWqkc7z7wxkrXYWzPcJgNkAiEPVzLVJMjcqyNBcsfPBmJMLqSDWQB8xdt641YDo3ko?cluster=devnet) |
+| 44 | permissionless liquidation of charlie (shortfall covered by insurance) | [`3hbBxGsu…AhYj`](https://explorer.solana.com/tx/3hbBxGsu5FgadRgFCEmE5KxpDNM6Dx39JoCgUTTgkydxQg3vFtsz2QfDEkKj9bCsAzrLvkJTKohpQrtCGn28AhYj?cluster=devnet) |
+| 45 | carol reduce-only close 0.5 SOL vs the house at mark | [`2bnnnyAL…17w2`](https://explorer.solana.com/tx/2bnnnyALjb5uLNDR2eG8rVYRCTtsf2GJWzj5BucXfVcVhHYnZjVpCGkPJHSQDPn9J8qmsxoRRQEtQSVsGr9L17w2?cluster=devnet) |
+| 47 | bob withdraws everything: 120.08 USDC | [`5CC2D1ta…xh2b`](https://explorer.solana.com/tx/5CC2D1tajbVaAt7ra6kh8tUgfCVdFKqR4BtiZeWE2b2zkX2Tu9AcTuDTrUxgU9VtarmzpZWmc7i13gsdhyiExh2b?cluster=devnet) |
 
-### B. Abort and refund ([market](https://explorer.solana.com/address/4uB3ktrcGMGbifG1FNY8jEugKzYjKZDP2yFDxN5QLBHR?cluster=devnet))
+### B. Abort and refund ([market](https://explorer.solana.com/address/3yNrs6piGGNsjBhmkKCTG8aLAjAVzpxDVbhnC9AUfG4e?cluster=devnet))
 
 The oracle goes silent after 2 of the 5 required observations. Publishing is rejected, anyone can abort, and both traders withdraw their full deposits.
 
 | Step | What | Transaction |
 |---|---|---|
-| 52 | publish with only 2 observations → `NotEnoughObservations` | [`4oVNWaPV…Gbmx`](https://explorer.solana.com/tx/4oVNWaPVun9cD5wTSaksxJg1CkqyRWNUnvBNQExuA9zCXoVH4kGwQMKGqQXejZBk2A22aQT12RfB2989mfNsGbmx?cluster=devnet) |
-| 53 | abort_fixing (permissionless: no valid print can exist) | [`2JMR6dcB…gGa8`](https://explorer.solana.com/tx/2JMR6dcBPEoMCohDULEPVtdhet2tbgwxjVeJHda7FAbWxHsxC4jFBi9N7N1mURBy7PjJXAcAVoigfMFLNQepgGa8?cluster=devnet) |
-| 54 | void_fill #1: release both reserves | [`5XNjx51u…jzRR`](https://explorer.solana.com/tx/5XNjx51uadTjVxtmRUJhMqGf32afGXdLYraVN5vHsRnT3cNobaKrbQbb45FhiMrc2DUoYdxEuubR3w9zwUaSjzRR?cluster=devnet) |
-| 55 | erin cancels resting order #2 (allowed after abort) | [`4E9BfwLs…VyGp`](https://explorer.solana.com/tx/4E9BfwLs9qLU8NCj663MDcERKKnmFYKdBV1wZUiMnyGEkUKaEGuzgRxQGHXKgMo7mViKjYUAQdF7Pvn5hat2VyGp?cluster=devnet) |
-| 56 | dana withdraws the full 50 USDC | [`5DmicPeZ…sXpq`](https://explorer.solana.com/tx/5DmicPeZWgriVXYFy24CAfqzQwpXAJUXjHWqc8rsg61nG6BmEch1f8oJT9ZuH8taCzHp38Xjk3uaX8X97neWsXpq?cluster=devnet) |
+| 57 | publish with only 2 observations → `NotEnoughObservations` | [`5scp736S…c4XB`](https://explorer.solana.com/tx/5scp736S4zPvYEjLqfEJPsisMJy5e3mBc86WnL3iztgCRqfUgGdVZT9JPNCey6T1Cg2cBaijpgezEPq7FHT2c4XB?cluster=devnet) |
+| 58 | abort_fixing (permissionless: no valid print can exist) | [`3Q6w892V…3P7A`](https://explorer.solana.com/tx/3Q6w892V564M8fr9MWkYuaR33WVPb5AqZ3Aea2WvYV2p6SEfxkUaBfVsD8mKXB3iNyfs1Lth2MDmHxTzA1BR3P7A?cluster=devnet) |
+| 59 | void_fill #1: release both reserves | [`7V9y9bYb…EKT9`](https://explorer.solana.com/tx/7V9y9bYb6EzJ92uB5phxjQmHtAS86qkEivtrWQPt5uaj8MNFQat2BM7F6YfAA8prLRHX3xfayopJ1qHWC2CEKT9?cluster=devnet) |
+| 60 | erin cancels resting order #2 (allowed after abort) | [`5UJcykAj…3xVv`](https://explorer.solana.com/tx/5UJcykAjtcv3yryR1FUVCj5PCngicMqB42EhxKhMex16orga8FRBTVGJHvy1kdSs4zu484H2zWZomRq1mo2v3xVv?cluster=devnet) |
+| 61 | dana withdraws the full 50 USDC | [`mcGVBE8o…Uuwg`](https://explorer.solana.com/tx/mcGVBE8o5xJFZu6UjaxkTtCGC6WaoVgJxK1P58vmnNGTMALcTw5DxsPDqADDGK9qS4XBWVdCinUprAX8hi1Uuwg?cluster=devnet) |
 
-### C. Pyth-verified fixing ([market](https://explorer.solana.com/address/F68qKYBhxDP7UVTtw9wmqrBLS6NGwNUmY11mdaDgJpoL?cluster=devnet))
+### C. Pyth-verified fixing ([market](https://explorer.solana.com/address/DFGan4eWm2uTbQLnig69AvqZvjXPg6Kq71utnA3cDwex?cluster=devnet))
 
-The market is created in `Pyth` mode against devnet SOL/USD; every observation is cranked from the sponsored `PriceUpdateV2` account. Official print **$71.9308** from 5 verified Pyth updates.
+The market is created in `Pyth` mode against devnet SOL/USD; every observation is cranked from the sponsored `PriceUpdateV2` account. Official print **$72.0853** from 5 verified Pyth updates.
 
 | Step | What | Transaction |
 |---|---|---|
-| 59 | initialize_market Pyth mode · ref $71.00 · feed SOL/USD | [`5A8Aj2GU…2Muy`](https://explorer.solana.com/tx/5A8Aj2GUZjgTNSctb8oieJdaNmxq1892ZFdbnyf47Dnf7HStHYGKgG3ECNw7B6yGApBGgnwkWewWxC5HU4Ve2Muy?cluster=devnet) |
-| 65 | authority-signed price on a Pyth market → `WrongOracleMode` | [`K178ub7K…EEKj`](https://explorer.solana.com/tx/K178ub7KeG1oLSHRxpZhBjee8YGKNQqd3qnXDrHVdkeicSWjJPw5nfjkoa4xuxdJoKswxDnRs45caLnShy8EEKj?cluster=devnet) |
-| 66 | record_pyth_observation 1: Pyth SOL/USD $71.9336 (publish 1796221311) | [`jycmTfzm…dGHi`](https://explorer.solana.com/tx/jycmTfzm2CLCQuzwzKXxgMgwDqbruwkjtaicEF5PxsWg5mDzGeKjED7j3H2fbihZnh2RkVC29oerL7Jca2sdGHi?cluster=devnet) |
-| 67 | immediately replay the Pyth account (stale/too-soon update) → `OracleNotNewer` | [`577gKVNS…2fWA`](https://explorer.solana.com/tx/577gKVNSN6z7DcCXcZgH7NhTXVqWtwqrpW5LMpR3PF9a1mDSSEJ9wobSCNdXnMhGgZmXjkZ4Paow4EiTBdo42fWA?cluster=devnet) |
-| 72 | publish_official_print from Pyth observations | [`3BzDX31d…VcsE`](https://explorer.solana.com/tx/3BzDX31dr5BiYuUzYxMPfgcnfU9Xc3b2U6ovZLXa32f8avpVLZJoRFjgwJZ8zgt5ZXQ6ioiZUpLQkcqgfTHoVcsE?cluster=devnet) |
-| 73 | convert_fill #1 at print 71.9308 − 3 ticks | [`buDoEwyu…smwZ`](https://explorer.solana.com/tx/buDoEwyukKTF4URGLCyLqyMgnrYRr6zH5Qmijkb6DxtdW9YtYz6uN4ZRGq4Y9smWqBB1gEbSYQfXWqP4U6vsmwZ?cluster=devnet) |
-| 74 | update_mark_from_pyth (permissionless) | [`3qFqr5Mn…j5Su`](https://explorer.solana.com/tx/3qFqr5MnnT8KAab35kYfpQd4hKsTJAk8u58Y3GwAkzpJCyMVBu3Rz75Nv8WwWZR9vVdMCnRZQLDbDjtz2XGkj5Su?cluster=devnet) |
+| 64 | initialize_market Pyth mode · ref $72.00 · feed SOL/USD | [`3ZHS4AZT…hcBu`](https://explorer.solana.com/tx/3ZHS4AZT8FkQaZsiFZUMH9fXvTcTwAAqXHxCj4b8ieRuRd5qtfXLDGy1pQmS5EmD3mMBdWUahWFERjrHifB3hcBu?cluster=devnet) |
+| 70 | authority-signed price on a Pyth market → `WrongOracleMode` | [`2JL1YFFm…LEXJ`](https://explorer.solana.com/tx/2JL1YFFmG9z7taqMitkPCWPnyfEzyHY11CoermuX318BP8K27LQ3e8eX6RY623jADHeKUsvu8TjaVMbLCsndLEXJ?cluster=devnet) |
+| 71 | record_pyth_observation 1: Pyth SOL/USD $72.1394 (publish 1796227351, bucket 0) | [`5aR6fYFF…Q2aU`](https://explorer.solana.com/tx/5aR6fYFFK5kgKPQ7iMn5BCofV6E9wDyQ7jzXXn9gGB5rD8ddV8hHVPSoVp7J2An6sqNoDFxcGYi4pEuW6b4EQ2aU?cluster=devnet) |
+| 72 | immediately replay the same Pyth update → `OracleNotNewer` | [`47EGTyhs…D81w`](https://explorer.solana.com/tx/47EGTyhs3HepweNtwqNiLzjxuYH1kB32NyCu1gW5AWRs2os46P1ufLmECo5HGYKjQUavtxu42QiUxXiW4rmkD81w?cluster=devnet) |
+| 77 | publish_official_print from Pyth observations | [`5z3tWd7s…tJTd`](https://explorer.solana.com/tx/5z3tWd7sdDcGtxcZ2H4bRorndFTfbCsRsyGJf3yrxw6YwvwqjWHPDfUzXoifNB1emEPxkSdsqz7iwJN8MwP7tJTd?cluster=devnet) |
+| 78 | convert_fill #1 at print 72.0853 − 3 ticks | [`2XpresYo…f7vE`](https://explorer.solana.com/tx/2XpresYo5TJzsNwnCzKK7HMSCAJ2JkMu9yeN32EMK7c41ti11HmqRwMTZjwmTd1DgkwW7WHbp93FRGZ1nNJWf7vE?cluster=devnet) |
+| 79 | grace close before a post-window mark exists → `PostPrintMarkRequired` | [`4v9ectmZ…QzhW`](https://explorer.solana.com/tx/4v9ectmZDBEppWw7HZncbAMrmoJUfK5APfWW8oUxtJ4iFYSVWHwLgyhaJ1Hyjqy8L1H8VwWShKwcbjXfA7LfQzhW?cluster=devnet) |
+| 80 | update_mark_from_pyth (permissionless, publish time after the window) | [`5S8ZfLsz…wzs6`](https://explorer.solana.com/tx/5S8ZfLszXgGpWPfQs3Ez77x8wzv7Axy6KbUxuko3xyRQkiwu2bFYzqwff3cWmXtqs3QpbKCS5EsbDBT4xcAPwzs6?cluster=devnet) |
+| 81 | grace close 0.5 SOL while the insurance fund (house capital) is empty → `HouseUndercapitalized` | [`55ycTiyB…4PCF`](https://explorer.solana.com/tx/55ycTiyBKb2R4G6QnSJtwxfTWsL9aXWkziN1pbfcsjDWzTK1c7LtCGTtmCrZTVNuwHnHMEvUXFtLFWrxwYaA4PCF?cluster=devnet) |
+| 83 | grace close 0.5 SOL vs the house (house equity covers IM + 20% stress) | [`3Uq1DxpM…aue5`](https://explorer.solana.com/tx/3Uq1DxpMRwHx7afGBKVDhNMYXdvNzNpxJNZ6WeTwf1acpttch7KfBdUdNJdFhZuir6U1GovkNseR8FRwU28raue5?cluster=devnet) |
+| 84 | frank close 0.5 SOL (offsets the house: risk-reducing) | [`2D8htvfJ…UfRp`](https://explorer.solana.com/tx/2D8htvfJRjeQ4SXoz354rXPNvTk6CyUJH3R4j6RpWcv6h5jgwhoVjMhH4GbUj3tjRgTXgKuEgePXuPbLT8KXUfRp?cluster=devnet) |
 
-### D. Live judge market
+### D. Live judge market (long-running)
 
-A Pyth-mode SOL market is open for quoting on devnet, seeded by two makers at ±5/15/40 ticks and backed by 1,000 test USDC of insurance. Its fixing window is declared up front and runs **2026-12-16 00:00–00:15 UTC**. Market: [`dckiL527UZAgAAoP7BNsogDtieEfFi51Xwdpf88x8ne`](https://explorer.solana.com/address/dckiL527UZAgAAoP7BNsogDtieEfFi51Xwdpf88x8ne?cluster=devnet), collateral mint: [`9NEXzXEuGXEmiuSwWxUtLjpVNw2LJpecF6wPsmFTg7YR`](https://explorer.solana.com/address/9NEXzXEuGXEmiuSwWxUtLjpVNw2LJpecF6wPsmFTg7YR?cluster=devnet).
+A Pyth-mode SOL market is open for quoting on devnet, seeded by two makers at ±5/15/40 ticks and backed by 1,000 test USDC of insurance. Its fixing window is declared up front and runs **2026-12-16 00:00–00:15 UTC** (15 one-minute buckets). Market: [`6zcpP4QN6pX4e3VZy3FMfmf4QYbjw4sMYehbPF9EYKSd`](https://explorer.solana.com/address/6zcpP4QN6pX4e3VZy3FMfmf4QYbjw4sMYehbPF9EYKSd?cluster=devnet), collateral mint: [`9NEXzXEuGXEmiuSwWxUtLjpVNw2LJpecF6wPsmFTg7YR`](https://explorer.solana.com/address/9NEXzXEuGXEmiuSwWxUtLjpVNw2LJpecF6wPsmFTg7YR?cluster=devnet).
+
+### E. Short-duration demo market
+
+A second Pyth-mode market on the same faucet mint, created with quoting open for about an hour and a **10-minute fixing window at 2026-12-02 17:09–17:19 UTC** (ten 60 s buckets), seeded by makers at ±3/10 ticks. Market: [`EYeuJy88hFtHvRjWvFZF47qe3ah6GEHZvQhRkVmYwoEJ`](https://explorer.solana.com/address/EYeuJy88hFtHvRjWvFZF47qe3ah6GEHZvQhRkVmYwoEJ?cluster=devnet). Because its clock runs in minutes, it is normally finished by the time you read this; anyone can create a fresh one with `MERGE=1 SECTIONS=E npm run proof:devnet` and then crank the full cycle from the terminal.
 
 ## Try it
 
 1. Open https://settlepeg.vercel.app → **Live terminal**.
 2. Connect Phantom, Solflare or Backpack set to **devnet**.
-3. Click **Get 1,000 test USDC**. The faucet mints 1,000 test USDC for the live market and tops up 0.02 SOL for fees if needed. It is rate-limited and refuses wallets that already hold 10,000.
-4. Open a margin account and deposit, then post a TAS bid or ask in basis ticks. Once the window closes you can crank `start_fixing`, `record_pyth_observation`, `publish_official_print` and `convert_fill` yourself; they are all permissionless.
+3. Pick the **judge** market (long-running) or the **demo** market (short window) at the top of the terminal.
+4. Click **Get 1,000 test USDC**. The faucet mints 1,000 test USDC and tops up 0.02 SOL for fees if the wallet is nearly empty. Limits are enforced from on-chain history (see below) and the faucet refuses to run against anything but devnet.
+5. Open a margin account and deposit, then post a TAS bid or ask in basis ticks. Once the window opens you can crank `start_fixing`, `record_pyth_observation` (one per bucket), `publish_official_print`, `convert_fill` and, after the window, `update_mark_from_pyth` yourself; they are all permissionless.
+
+The dashboard checks the RPC's genesis hash (`EtWTRABZ…ZBG`, devnet) before showing live data or signing anything, shows when each panel was last refreshed, and clears per-wallet / per-market state when either changes.
+
+### Faucet limits
+
+Every grant carries an SPL Memo `settlepeg-faucet:v1:<recipient>:<lamports>`. Before minting, `/api/faucet` reads its own recent signatures from the chain and enforces, over a rolling 24 h window: a **global devnet-SOL budget (1 SOL)**, a global grant count (300), a **per-wallet cooldown (6 h)**, a **0.5 SOL reserve floor** on the faucet, and a **10,000 test USDC cap** per recipient. Only grants that succeeded on-chain count, and the confirmation result (`value.err`) is checked before reporting success. Remaining weakness: two requests that race inside the same confirmation window can both pass; a per-instance lock narrows this but a shared lock (KV) would close it.
 
 Add `?rpc=<url>` to the dashboard URL to use your own RPC.
 
@@ -126,26 +152,37 @@ Add `?rpc=<url>` to the dashboard URL to use your own RPC.
 | `publish_official_print` | anyone | after the window; once |
 | `abort_fixing` | anyone | only when no valid print can exist |
 | `convert_fill` / `void_fill` | anyone | Printed (sequential) / Aborted |
-| `update_post_print_mark` / `update_mark_from_pyth` | authority / anyone | Converted |
-| `close_position` | trader | Converted: reduce-only against the house, within its exposure cap |
-| `liquidate_position` | anyone | Converted, below maintenance margin |
+| `update_post_print_mark` / `update_mark_from_pyth` | authority / anyone | Printed / Converted; mark time (or Pyth publish time) must be after `fixing_end_ts` |
+| `close_position` | trader | Converted, fresh post-window mark: reduce-only against the house, within its exposure cap and house margin |
+| `liquidate_position` | anyone | Converted only, fresh post-window mark, below maintenance margin |
 
 ## Build and test
 
 ```bash
 # program: Anchor 1.2.2, Solana CLI 4.1.2, Rust 1.89
 anchor build
-cargo test -p settlepeg        # 14 unit + 11 LiteSVM integration tests
+cargo test -p settlepeg        # 19 unit + 18 LiteSVM integration tests
 
-# dashboard
-cd app && npm install && npm run build
+# dashboard + faucet
+cd app && npm install && npm test && npm run build   # 12 node tests (faucet policy, client mirrors)
 
 # regenerate the devnet proof (needs a funded deployer at .keys/devnet-deployer.json)
 RPC_URL=https://api.devnet.solana.com CLUSTER=devnet npx tsx scripts/devnet-proof.ts
 node scripts/sync-proof.mjs
 ```
 
-The LiteSVM suite covers the full lifecycle, every abort reason, envelope rejection, the worst-case reserve at the envelope cap with maximum basis, bad debt pausing withdrawals until recapitalisation, the house exposure cap, end-to-end Pyth mode with forged/stale/low-confidence accounts, and market config validation. CI runs the program tests and the app build on every push.
+The LiteSVM suite covers the full lifecycle, every abort reason, envelope rejection, the worst-case reserve at the envelope cap with maximum basis on both sides (equity ≥ IM at conversion), bad debt pausing withdrawals until recapitalisation, solvency vs accounting before and after bad debt, the house exposure cap and house margin (undercapitalised rejection, risk-reducing closes allowed, flips re-checked), liquidation blocked while conversions are pending, the print never acting as a live mark, one-observation-per-bucket for authority and Pyth (by publish time), end-to-end Pyth mode with forged/stale/low-confidence/future-dated accounts, config validation, and a randomized long/short scenario that checks OI, net size, accounting and solvency after every step. Unit tests add a 64-seed × 200-trade property test of OI and cash conservation. CI runs the program tests, the app tests and the app build on every push.
+
+## Known limitations (honest list)
+
+- **Unaudited devnet prototype**, upgradeable by a throwaway devnet key.
+- **Authority oracle mode is trusted.** Buckets and the median filter limit *how* a malicious authority can move the print, not *whether*; use Pyth mode for trust-minimised markets.
+- **Pyth cadence.** Devnet sponsored feeds update roughly every 30 s, so a bucket can stay empty; if fewer than `min_observations` buckets get a reading the market aborts and refunds (by design, not a bug).
+- **House capital is the insurance fund.** Closes are refused when it cannot margin the house position; then traders must wait for recapitalisation, hold to a later mark, or be liquidated. There is no post-print order book and no funding.
+- **Liquidation needs a live mark.** If nobody cranks a fresh post-window mark, positions cannot be closed or liquidated (and withdrawals with open positions are blocked) until someone does; marks also expire after `max_mark_age_secs`.
+- **Solvency is checked off-chain.** The on-chain invariant is accounting conservation; full solvency (`protocol_is_actually_solvent`) needs every margin account and is computed by tests/monitoring, not per instruction.
+- **Faucet race window** (see above) and devnet-only mints; no real USDC.
+- **Fixed capacities:** 16 orders per side, 32 fills, 32 observations (≤ 32 buckets) per market.
 
 ## Layout
 
